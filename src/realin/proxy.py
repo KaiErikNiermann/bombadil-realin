@@ -22,6 +22,7 @@ from typing import Any, TextIO
 
 import aiohttp
 from aiohttp import web
+from aiohttp.typedefs import Handler
 
 from realin.xinput import XPointer
 
@@ -281,6 +282,24 @@ class Bridge:
         await self.down.send_str(json.dumps(reply))
 
 
+LOCAL_HOSTNAMES = frozenset({"127.0.0.1", "localhost", "[::1]"})
+
+
+@web.middleware
+async def _local_clients_only(request: web.Request, handler: Handler) -> web.StreamResponse:
+    """Refuse what Chrome's own debugging port refuses, since the proxy bypasses its checks.
+
+    A non-local ``Host`` means DNS rebinding; an ``Origin`` header means a web page (browsers
+    always send one on WebSocket upgrades, CDP clients such as Bombadil send none).
+    """
+    hostname = request.host.rsplit(":", 1)[0] if not request.host.endswith("]") else request.host
+    if hostname not in LOCAL_HOSTNAMES:
+        raise web.HTTPForbidden(text=f"Host {request.host!r} is not local")
+    if "Origin" in request.headers:
+        raise web.HTTPForbidden(text="requests from web pages are refused")
+    return await handler(request)
+
+
 @dataclass
 class CdpProxy:
     config: ProxyConfig
@@ -314,7 +333,7 @@ class CdpProxy:
             self.pointer.close()
 
     def app(self) -> web.Application:
-        app = web.Application()
+        app = web.Application(middlewares=[_local_clients_only])
         app.router.add_route("*", "/json{tail:.*}", self._http)
         app.router.add_get("/devtools/{tail:.*}", self._websocket)
         return app
