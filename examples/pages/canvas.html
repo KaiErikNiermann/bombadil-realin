@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Canvas drag</title>
+<style>
+  body { margin: 0; }
+  canvas { display: block; inline-size: 480px; block-size: 320px; touch-action: none; }
+</style>
+</head>
+<body>
+<canvas id="board" width="480" height="320"></canvas>
+<script>
+  // A drawing surface as WebGL apps build one: it draws with WebGL2 and cancels the mouse's
+  // pointerdown, which per the Pointer Events spec also cancels the compatibility mousemove,
+  // mousedown and mouseup events until the button is released. A run on it checks that the
+  // harness's Chrome has WebGL2 and that injected moves count as seen during a drag.
+  const board = document.getElementById("board");
+  const gl = board.getContext("webgl2");
+  if (!gl) console.error("canvas.html: WebGL2 is unavailable");
+  let pressed = false;
+  const paint = () => {
+    if (!gl) return;
+    gl.clearColor(pressed ? 0.8 : 0.2, 0.4, 0.6, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+  };
+  board.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "mouse") e.preventDefault();
+    board.setPointerCapture(e.pointerId);
+    pressed = true;
+    paint();
+  });
+  board.addEventListener("pointerup", () => { pressed = false; paint(); });
+  paint();
+</script>
+</body>
+</html>

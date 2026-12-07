@@ -10,8 +10,9 @@ import { run, type RunOutcome } from "../src/index.js";
 const root = path.resolve(import.meta.dirname, "../../..");
 const isEnabled = process.env.REALIN_E2E === "1";
 
+const runsDir = path.join(process.env.REALIN_ARTIFACTS ?? path.join(root, ".artifacts"), "runs");
+
 async function demo(input: "cdp" | "x11", page: string): Promise<RunOutcome> {
-  const runsDir = path.join(process.env.REALIN_ARTIFACTS ?? path.join(root, ".artifacts"), "runs");
   const name = `e2e-${input}-${page.includes("fixed") ? "fixed" : "bugged"}`;
   // realin refuses a used run folder; this test owns these names.
   await rm(path.join(runsDir, name), { recursive: true, force: true });
@@ -52,4 +53,28 @@ describe.runIf(isEnabled)("demo", () => {
     expect(fixed.exitCode).toBe(0);
     expect(tripleClicks(fixed)).toBeGreaterThan(0);
   });
+});
+
+describe.runIf(isEnabled)("canvas", () => {
+  it(
+    "draws with WebGL2 and sees every injected move on a page that cancels pointerdown",
+    { timeout: 120_000 },
+    async () => {
+      const name = "e2e-x11-canvas";
+      await rm(path.join(runsDir, name), { recursive: true, force: true });
+      const outcome = await run({
+        url: "canvas.html",
+        spec: path.join(root, "examples/specs/canvas.ts"),
+        serve: path.join(root, "examples/pages"),
+        input: "x11",
+        timeLimit: "15s",
+        runsDir,
+        name,
+      });
+      expect(outcome.summary.violations).toEqual({});
+      expect(outcome.summary.actions.Dragging).toBeGreaterThan(0);
+      expect(outcome.summary.undelivered).toBe(0);
+      expect(outcome.exitCode).toBe(0);
+    },
+  );
 });
