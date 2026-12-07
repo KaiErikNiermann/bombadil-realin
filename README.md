@@ -22,6 +22,7 @@ bombadil browser test-external ──CDP──> realin proxy ──CDP──> he
 
 - The proxy forwards every CDP message unchanged, except `Input.dispatchMouseEvent` in `x11` mode. It moves the pointer and presses buttons through XTest, waits until a capture-phase listener it installs in the page has counted the resulting `mousemove`/`mousedown`/`mouseup`, and only then answers Bombadil. Wheel and keyboard events stay on CDP.
 - A press with `clickCount: n` is made as n presses (`crates/realin/src/translate.rs`), so the X server and Chrome count clicks themselves.
+- Presses are kept at least 2 ms apart. The X server stamps events in whole milliseconds, and Chrome gives a press with the same timestamp as the press before it that press's count, wherever it lands (Chromium 156 `ui/events/event.cc`, `MouseEvent::GetRepeatCount`). Before this, the presses of a `clickCount: 2` sometimes shared a millisecond: in one 45 s probe run, 10 of 108 quick same-point press pairs made no double click; with the gap, 0 of 149.
 - In `cdp` mode the proxy forwards mouse events too, so both modes run the same display, browser, proxy and spec and differ only in the input route.
 - The proxy listens on loopback only and refuses a non-local `Host` or any `Origin` header, the checks Chrome's own debugging port makes and a proxy would otherwise bypass.
 - Each run's Xvfb takes a random `MIT-MAGIC-COOKIE-1` from an owner-only `xauthority` file in the run folder, so other local users cannot read its screen or inject input; Chrome and the XTest pointer present the cookie.
@@ -39,10 +40,12 @@ The probe page (`examples/pages/probe.html`, `just probe`) logs every mouse and 
 
 | Input | Click actions | DoubleClick actions | Drags | clicks by `detail` | `dblclick` |
 | --- | --- | --- | --- | --- | --- |
-| CDP | 518 | 174 | 170 | 1: 687, 2: 174 | 174 |
-| X11 | 421 | 120 | 126 | 1: 555, 2: 178, 3: 49 | 178 |
+| CDP | 521 | 166 | 164 | 1: 684, 2: 166 | 166 |
+| X11 | 459 | 132 | 105 | 1: 598, 2: 184, 3: 45 | 184 |
 
-With X11 input, 58 of the 178 `dblclick`s came from two separate `Click`s that landed close in time and place, and 49 clicks were triple clicks. Neither happened with CDP input.
+With X11 input there were 52 more `dblclick`s than DoubleClick actions: presses of separate actions (a Click, then a Click or a DoubleClick) that landed close in time and place. 45 clicks were triple clicks. Neither happened with CDP input.
+
+When Chrome counts a press as a repeat, measured with `just clicks` (XTest press pairs at set gaps and offsets on Xvfb, 3 of each, Chrome 156): the second press continued the count up to a gap of 500 ms (6 of 6 at 500 ms, 0 of 3 at 501 ms) and up to 2 px from the first press on each axis (counted at 2 px, not at 3 px). This is what Chromium's source says: `kDoubleClickTimeMs = 500` compared with `<=` (`ui/events/event_constants.h`), and `kDoubleClickWidth`/`Height = 4` halved (`ui/events/event.cc`, `IsRepeatedClickEvent`), with the times taken from the X server's event times (`ui/events/x/events_x_utils.cc`). After a triple click the count starts again at 1, since the triple-click flag is part of the flags compared. Bombadil clicks the centre of an element, so its repeated presses land on exactly the same point, and any two within 500 ms count.
 
 ## The demo: a bug only real input finds
 
@@ -52,11 +55,11 @@ With X11 input, 58 of the 178 `dblclick`s came from two separate `Click`s that l
 
 | Page | Input | Actions | Clicks by `detail` | Violations |
 | --- | --- | --- | --- | --- |
-| `rows.html` | CDP | 4572 Click, 1638 DoubleClick | 1: 3796, 2: 1638 | none |
-| `rows.html` | X11 | 3345 Click, 1134 DoubleClick | 1: 3239, 2: 1393, 3: 421 | 421 `noUncaughtExceptions` |
-| `rows.html?fixed` | X11 | 3373 Click, 1113 DoubleClick | 1: 3213, 2: 1384, 3: 439 | none |
+| `rows.html` | CDP | 4021 Click, 1377 DoubleClick | 1: 3382, 2: 1377 | none |
+| `rows.html` | X11 | 3066 Click, 1046 DoubleClick | 1: 2895, 2: 1313, 3: 411 | 411 `noUncaughtExceptions` |
+| `rows.html?fixed` | X11 | 3031 Click, 982 DoubleClick | 1: 2865, 2: 1219, 3: 383 | none |
 
-Each X11 violation matches one triple click, and the fixed page met 439 triple clicks without a violation, so the failures come from the page's handler and not from the harness. The CDP run cannot find this bug however long it runs: Bombadil's actions only ever state a click count of 1 or 2.
+Each X11 violation matches one triple click, and the fixed page met 383 triple clicks without a violation, so the failures come from the page's handler and not from the harness. The CDP run cannot find this bug however long it runs: Bombadil's actions only ever state a click count of 1 or 2.
 
 The first violation in the X11 run: a `Click` on "Taxes", then 78 ms later a `DoubleClick` on "Taxes", whose two real presses Chrome counted as the second and third click:
 

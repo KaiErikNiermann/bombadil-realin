@@ -69,7 +69,7 @@ summary.clickDetails; // { "1": 2802, "2": 1197, "3": 365 }, from pages that pos
 
 ## Command line
 
-The package installs `realin`: `realin run URL SPEC [--input x11|cdp] [--time-limit 90s] [--serve DIR] [-- BOMBADIL_ARGS]`, `realin proxy --upstream HOST:PORT --display :N`, and `realin report DIR...`. `realin run` exits with Bombadil's code, 3 when the harness failed and 64 for a refused value.
+The package installs `realin`: `realin run URL SPEC [--input x11|cdp] [--time-limit 90s] [--serve DIR] [-- BOMBADIL_ARGS]`, `realin proxy --upstream HOST:PORT --display :N`, `realin report DIR...`, and `realin clicks`, which measures the gap and distance within which Chrome counts two X11 presses as one multi-click. `realin run` exits with Bombadil's code, 3 when the harness failed and 64 for a refused value.
 
 ## Limits
 
