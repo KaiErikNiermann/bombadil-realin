@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hold and hover</title>
+<style>
+  body { margin: 0; }
+  #pad { inline-size: 480px; block-size: 320px; background: #cde; touch-action: none; user-select: none; }
+</style>
+</head>
+<body>
+<div id="pad"></div>
+<script>
+  // Logs the pointer events the pad gets, with whether each was trusted, and posts them to
+  // realin's event sink with fetch. The spec presses, holds, drags and hovers only through
+  // window.__realin, so every event here should be a trusted one.
+  const pad = document.getElementById("pad");
+  const queue = [];
+  for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "click"]) {
+    pad.addEventListener(type, (e) => {
+      queue.push({ type, detail: e.detail, trusted: e.isTrusted, buttons: e.buttons });
+      if (!e.isTrusted) document.documentElement.dataset.untrusted = type;
+    });
+  }
+  pad.addEventListener("pointerdown", (e) => pad.setPointerCapture(e.pointerId));
+  setInterval(() => {
+    if (queue.length === 0) return;
+    void fetch("/__realin/log", { method: "POST", body: JSON.stringify({ events: queue.splice(0) }), keepalive: true });
+  }, 200);
+</script>
+</body>
+</html>
