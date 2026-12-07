@@ -66,6 +66,12 @@ export const NAV: readonly NavSection[] = [
           'How key presses and typed text are carried out, and what pages see.',
       },
       {
+        title: 'Custom actions',
+        path: '/docs/guide/custom-actions',
+        summary:
+          'Press, hold, drag and hover with real input from a custom action.',
+      },
+      {
         title: 'What real input finds',
         path: '/docs/guide/findings',
         summary:

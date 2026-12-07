@@ -22,7 +22,7 @@ Every run gets a folder of its own under the runs folder (`--runs-dir`, `runsDir
 
 ## The event sink
 
-When a run serves a folder (`--serve`), pages can post their own events to `/__realin/log`. Each request body is appended to `page-events.jsonl` as one line (line breaks inside it become spaces). For the summary to count clicks, a body is a batch of events with their `type` and `detail`, as the example pages send it:
+Pages can post their own events to `/__realin/log`. With `--serve`, realin's page server answers that path; for pages from any other server (a dev server, a deployed site), realin's probe takes posts to that path made with `navigator.sendBeacon` or `fetch` (a string body, method `POST`) and hands them to the proxy over its CDP binding instead of the network, so the sink works either way. Each request body is appended to `page-events.jsonl` as one line (line breaks inside it become spaces). For the summary to count clicks, a body is a batch of events with their `type` and `detail`, as the example pages send it:
 
 ```js notwoslash
 const queue = [];

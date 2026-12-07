@@ -21,7 +21,7 @@ Runs a Bombadil test on headed Chrome on a private display, through the proxy.
 | `SPEC` | required | Bombadil specification file |
 | `--input` | `x11` | `x11`, `wayland` or `cdp` ([Input routes](/docs/guide/input-routes)) |
 | `--time-limit` | `60s` | Bombadil's `--time-limit`: a whole number with `s`, `m`, `h` or `d` |
-| `--serve DIR` | none | Folder to serve over HTTP; pages may post JSON lines to `/__realin/log` |
+| `--serve DIR` | none | Folder to serve over HTTP. Pages may post JSON lines to `/__realin/log` with or without it ([the event sink](/docs/guide/run-folders#the-event-sink)) |
 | `--runs-dir DIR` | `realin-runs` | Folder that holds run folders (`REALIN_RUNS_DIR`) |
 | `--name NAME` | time, page and route | Run folder name |
 | `--width`, `--height` | 1024, 768 | Viewport and screen size in pixels |
@@ -34,7 +34,7 @@ Runs a Bombadil test on headed Chrome on a private display, through the proxy.
 ## realin proxy
 
 ```text
-realin proxy --upstream <HOST:PORT> [--input x11|wayland|cdp] [--display :N] [--eis-bus ADDRESS] [--listen ADDR] [--event-log FILE]
+realin proxy --upstream <HOST:PORT> [--input x11|wayland|cdp] [--display :N] [--eis-bus ADDRESS] [--listen ADDR] [--event-log FILE] [--page-events FILE]
 ```
 
 Starts only the proxy, in front of a Chrome you started, until interrupted ([The proxy alone](/docs/guide/proxy)). `--display` is required with `x11`, `--eis-bus` with `wayland`.
