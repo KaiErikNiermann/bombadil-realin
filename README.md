@@ -25,7 +25,7 @@ bombadil browser test-external ──CDP──> realin proxy ──CDP──> he
 - In `cdp` mode the proxy forwards mouse events too, so both modes run the same display, browser, proxy and spec and differ only in the input route.
 - The proxy listens on loopback only and refuses a non-local `Host` or any `Origin` header, the checks Chrome's own debugging port makes and a proxy would otherwise bypass.
 - Each run's Xvfb takes a random `MIT-MAGIC-COOKIE-1` from an owner-only `xauthority` file in the run folder, so other local users cannot read its screen or inject input; Chrome and the XTest pointer present the cookie.
-- Bombadil's binary is looked up only in the current project's `node_modules` (the search stops at the first folder with a `package.json`), and refused when another user owns it or it is writable by group or others.
+- Bombadil's binary is looked up only in the current project's `node_modules` (up to the first folder with a `package.json`; outside a project, only on `PATH`). It is refused when it, or a folder on its real path, is owned by another user or writable by group or others, down to the first folder only its owner can enter.
 
 ## The finding: CDP clicks never count
 

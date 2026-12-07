@@ -98,51 +98,72 @@ pub fn find_bombadil() -> Result<PathBuf> {
     let package_binary = Path::new("node_modules/@antithesishq/bombadil/binaries")
         .join(format!("bombadil-linux-{}", bombadil_arch()));
     if let Some(found) = find_in_project(&std::env::current_dir()?, &package_binary) {
-        check_owned_and_private(&found)?;
-        return Ok(found);
+        return check_safe_to_run(&found, rustix::process::getuid().as_raw());
     }
     which::which("bombadil").context(
         "no Bombadil found: install @antithesishq/bombadil, set REALIN_BOMBADIL or pass --bombadil",
     )
 }
 
-/// Look for `relative` in `start` and its parents, up to and including the first folder
-/// with a `package.json` (the project root), so a folder above the project, which may be
-/// writable by others, is never searched.
+/// Look for `relative` under the project that `start` is in: the nearest folder at or
+/// above `start` with a `package.json`. Folders above that root, which may be writable by
+/// others, are never searched, and outside any project nothing is found.
 #[must_use]
 pub fn find_in_project(start: &Path, relative: &Path) -> Option<PathBuf> {
-    for dir in start.ancestors() {
-        let candidate = dir.join(relative);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        if dir.join("package.json").is_file() {
-            return None;
-        }
-    }
-    None
+    let root = start
+        .ancestors()
+        .find(|dir| dir.join("package.json").is_file())?;
+    // node_modules may sit in a folder between `start` and the root (a workspace package).
+    start
+        .ancestors()
+        .take_while(|dir| dir.starts_with(root))
+        .map(|dir| dir.join(relative))
+        .find(|candidate| candidate.is_file())
 }
 
-/// Refuse to run a file that another user owns or could have replaced.
+/// Resolve `path` through its symlinks and refuse it unless no other user can have planted
+/// it or swap it between this check and its execution (see [`check_chain`], from `/`).
 ///
 /// # Errors
 ///
-/// The file (after symlinks) is not owned by the current user, is writable by group or
-/// others, or cannot be read.
-pub fn check_owned_and_private(path: &Path) -> Result<()> {
+/// The path cannot be resolved, or the file or a folder above it fails the check.
+pub fn check_safe_to_run(path: &Path, uid: u32) -> Result<PathBuf> {
+    let real = std::fs::canonicalize(path)
+        .with_context(|| format!("cannot resolve {}", path.display()))?;
+    check_chain(&real, Path::new("/"), uid)?;
+    Ok(real)
+}
+
+/// Check the folders from `top` down to `real` and `real` itself: each must belong to `uid`
+/// or root and be writable by nobody else. The walk ends early at the first folder that
+/// only its owner can enter (no execute bit for group or others, such as a home folder
+/// with mode 700): nobody else can reach anything below it.
+///
+/// # Errors
+///
+/// An item fails the check or cannot be read.
+pub fn check_chain(real: &Path, top: &Path, uid: u32) -> Result<()> {
     use std::os::unix::fs::MetadataExt as _;
-    let meta =
-        std::fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
-    if meta.uid() != rustix::process::getuid().as_raw() {
+    let chain: Vec<&Path> = real
+        .ancestors()
+        .take_while(|p| p.starts_with(top))
+        .collect();
+    for item in chain.into_iter().rev() {
+        let meta =
+            std::fs::metadata(item).with_context(|| format!("cannot read {}", item.display()))?;
+        let refuse = if meta.uid() != uid && meta.uid() != 0 {
+            "is owned by another user"
+        } else if meta.mode() & 0o022 != 0 {
+            "is writable by group or others"
+        } else if meta.is_dir() && meta.mode() & 0o011 == 0 {
+            return Ok(());
+        } else {
+            continue;
+        };
         bail!(
-            "{} is owned by another user; refusing to run it (set REALIN_BOMBADIL to override)",
-            path.display()
-        );
-    }
-    if meta.mode() & 0o022 != 0 {
-        bail!(
-            "{} is writable by group or others; refusing to run it (set REALIN_BOMBADIL to override)",
-            path.display()
+            "{} (on the path of {}) {refuse}; refusing to run it (set REALIN_BOMBADIL to override)",
+            item.display(),
+            real.display()
         );
     }
     Ok(())
@@ -520,28 +541,55 @@ mod tests {
     }
 
     #[test]
-    fn project_search_stops_at_the_project_root() {
-        use std::os::unix::fs::PermissionsExt as _;
+    fn project_search_stops_at_the_project_root_and_needs_one() {
         let outer = tempfile::tempdir().unwrap();
         let rel = Path::new("node_modules/bin/tool");
         let project = outer.path().join("project");
         let sub = project.join("src");
         std::fs::create_dir_all(&sub).unwrap();
-        // A copy above the project root is never found.
+        // A copy above the project root is never found, nor one outside any project.
         std::fs::create_dir_all(outer.path().join("node_modules/bin")).unwrap();
         std::fs::write(outer.path().join(rel), "").unwrap();
+        assert_eq!(find_in_project(&sub, rel), None);
         std::fs::write(project.join("package.json"), "{}").unwrap();
         assert_eq!(find_in_project(&sub, rel), None);
         // The project's own copy is, from any folder inside it.
         std::fs::create_dir_all(project.join("node_modules/bin")).unwrap();
         std::fs::write(project.join(rel), "").unwrap();
-        let found = find_in_project(&sub, rel).unwrap();
-        assert_eq!(found, project.join(rel));
-        std::fs::set_permissions(&found, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(check_owned_and_private(&found).is_ok());
-        std::fs::set_permissions(&found, std::fs::Permissions::from_mode(0o777)).unwrap();
-        let err = check_owned_and_private(&found).unwrap_err().to_string();
+        assert_eq!(find_in_project(&sub, rel), Some(project.join(rel)));
+    }
+
+    #[test]
+    fn a_file_under_a_writable_or_foreign_folder_is_refused() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        let folder = top.join("bin");
+        std::fs::create_dir(&folder).unwrap();
+        let tool = folder.join("tool");
+        std::fs::write(&tool, "").unwrap();
+        let mode = |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m));
+        mode(&tool, 0o755).unwrap();
+        mode(&top, 0o755).unwrap();
+        let uid = std::fs::metadata(&tool).unwrap().uid();
+        assert!(check_chain(&tool, &top, uid).is_ok());
+        // Others may enter `top`, so the world-writable `bin` below it is refused.
+        mode(&folder, 0o777).unwrap();
+        let err = check_chain(&tool, &top, uid).unwrap_err().to_string();
+        let names_folder = format!("{} (on the path", folder.display());
+        assert!(err.starts_with(&names_folder), "{err}");
         assert!(err.contains("writable by group or others"), "{err}");
+        // Only its owner may enter `top` (700): nobody else can reach `bin`.
+        mode(&top, 0o700).unwrap();
+        assert!(check_chain(&tool, &top, uid).is_ok());
+        // A file owned by someone else is refused.
+        mode(&top, 0o755).unwrap();
+        mode(&folder, 0o755).unwrap();
+        let err = check_chain(&tool, &top, uid.wrapping_add(1))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("owned by another user"), "{err}");
+        mode(&top, 0o700).unwrap();
     }
 
     #[test]
