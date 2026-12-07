@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -40,9 +41,14 @@ export interface RunOptions {
   readonly env?: NodeJS.ProcessEnv;
 }
 
-function defaultName(url: string, input: InputMode): string {
+/**
+ * A run folder name from the start time, a random suffix, the page and the input mode. The time
+ * is the wall clock, only so that names sort by start; the suffix keeps runs started in the same
+ * millisecond, or after the clock was set back, from sharing a folder.
+ */
+export function defaultName(url: string, input: InputMode): string {
   const page = url.split("/").at(-1)?.split(/[?#.]/u, 1)[0] ?? "";
-  return `${String(Date.now())}-${page === "" ? "run" : page}-${input}`;
+  return `${String(Date.now())}-${randomUUID().slice(0, 8)}-${page === "" ? "run" : page}-${input}`;
 }
 
 /** The `realin run` arguments for `options`, with the run folder named `name`. */

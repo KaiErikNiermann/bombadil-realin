@@ -38,7 +38,7 @@ console.log(outcome.runDir);             // trace.bin, bombadil.log, input.jsonl
 | `input` | `"x11"` | `"x11"` (XTest) or `"cdp"` (unchanged) |
 | `timeLimit` | `"60s"` | Bombadil `--time-limit` |
 | `serve` | none | Folder to serve over HTTP; pages may `POST` JSON lines to `/__realin/log` |
-| `runsDir`, `name` | `realin-runs`, time-page-input | Where the run folder goes |
+| `runsDir`, `name` | `realin-runs`, time, random suffix, page and input | Where the run folder goes |
 | `width`, `height` | 1024, 768 | Viewport and screen size |
 | `exitOnViolation` | `false` | Stop at the first violation |
 | `bombadil`, `chrome` | found | Binaries; Bombadil from the installed package, Chrome from `REALIN_CHROME` or `PATH` |

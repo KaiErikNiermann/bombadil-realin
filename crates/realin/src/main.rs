@@ -7,6 +7,22 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// A run folder name from the start time, the process id, the page and the input mode. The
+/// time is the wall clock, only so that names sort by start; the process id keeps two runs
+/// started in the same second, or after the clock was set back, from sharing a folder.
+fn default_run_name(url: &str, input: InputMode, now: SystemTime) -> String {
+    let secs = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let page = url
+        .rsplit('/')
+        .next()
+        .unwrap_or("run")
+        .split(['?', '#', '.'])
+        .next()
+        .filter(|p| !p.is_empty())
+        .unwrap_or("run");
+    format!("{secs}-{}-{page}-{}", std::process::id(), input.as_str())
+}
+
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use realin::harness::{self, RunOptions};
@@ -182,20 +198,9 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
             args.url
         );
     }
-    let name = args.name.unwrap_or_else(|| {
-        let secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let page = args
-            .url
-            .rsplit('/')
-            .next()
-            .unwrap_or("run")
-            .split(['?', '#', '.'])
-            .next()
-            .unwrap_or("run");
-        format!("{secs}-{page}-{}", args.input.as_str())
-    });
+    let name = args
+        .name
+        .unwrap_or_else(|| default_run_name(&args.url, args.input, SystemTime::now()));
     if name.contains('/') || name == ".." || name.is_empty() {
         bail!("run name {name:?} must be a plain folder name");
     }
@@ -267,4 +272,19 @@ async fn run_proxy(args: ProxyArgs) -> Result<ExitCode> {
     }
     handle.shutdown().await;
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_run_names_carry_the_process_and_survive_a_clock_set_to_the_epoch() {
+        let name = default_run_name("http://x/rows.html?fixed", InputMode::X11, UNIX_EPOCH);
+        assert_eq!(name, format!("0-{}-rows-x11", std::process::id()));
+        // A time before the epoch (a clock set far back) gives 0, not a panic.
+        let before = UNIX_EPOCH - std::time::Duration::from_secs(5);
+        let name = default_run_name("http://localhost:5173/", InputMode::Cdp, before);
+        assert_eq!(name, format!("0-{}-run-cdp", std::process::id()));
+    }
 }
