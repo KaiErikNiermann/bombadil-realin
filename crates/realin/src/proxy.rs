@@ -166,7 +166,9 @@ pub fn start_with_pointer(
     let shared = Arc::new(Shared {
         log: EventLog::open(config.event_log.as_ref())?,
         pointer: pointer.map(Mutex::new),
-        http: reqwest::Client::new(),
+        // Chrome's /json endpoints answer at once; a Chrome that accepts and never answers
+        // must not hold Bombadil's request forever.
+        http: reqwest::Client::builder().timeout(CALL_TIMEOUT).build()?,
         config,
     });
     let app = Router::new()
@@ -714,6 +716,42 @@ mod tests {
             rewrite_hosts(body, upstream, "127.0.0.1:5000"),
             r#"{"a":"ws://127.0.0.1:5000/devtools/x","b":"ws://127.0.0.1:5000/y"}"#
         );
+    }
+
+    #[tokio::test]
+    async fn a_silent_upstream_gives_bad_gateway_after_the_call_timeout() {
+        // Chrome stand-in: accepts every connection and never answers.
+        let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream = silent.local_addr().unwrap();
+        let holder = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = silent.accept().await {
+                held.push(stream);
+            }
+        });
+        let proxy = start(
+            ProxyConfig {
+                upstream,
+                mode: InputMode::Cdp,
+                display: None,
+                event_log: None,
+                cookie: None,
+            },
+            TcpListener::bind("127.0.0.1:0").await.unwrap(),
+        )
+        .unwrap();
+        let started = std::time::Instant::now();
+        let resp = reqwest::get(format!("{}/json/version", proxy.url()))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+        let took = started.elapsed();
+        assert!(
+            took < CALL_TIMEOUT + Duration::from_secs(2),
+            "took {took:?}"
+        );
+        proxy.shutdown().await;
+        holder.abort();
     }
 
     #[test]
