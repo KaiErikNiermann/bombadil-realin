@@ -41,6 +41,7 @@ console.log(outcome.exitCode, outcome.summary.violations);
 
 - [How it works](https://kaierikniermann.github.io/bombadil-realin/docs/guide/how-it-works) and [Input routes](https://kaierikniermann.github.io/bombadil-realin/docs/guide/input-routes)
 - [Keys and text](https://kaierikniermann.github.io/bombadil-realin/docs/guide/keys-and-text)
+- [What real input costs](https://kaierikniermann.github.io/bombadil-realin/docs/guide/overhead): action times, start-up and CPU next to CDP input
 - [Run folders and reports](https://kaierikniermann.github.io/bombadil-realin/docs/guide/run-folders)
 - [Compatibility](https://kaierikniermann.github.io/bombadil-realin/docs/compatibility) and [Limits](https://kaierikniermann.github.io/bombadil-realin/docs/guide/limits)
 - [Command line](https://kaierikniermann.github.io/bombadil-realin/docs/guide/command-line) and [API reference](https://kaierikniermann.github.io/bombadil-realin/api)

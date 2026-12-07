@@ -78,6 +78,12 @@ export const NAV: readonly NavSection[] = [
           "Click counting measured, Chrome's multi-click thresholds, and a bug only real input finds.",
       },
       {
+        title: 'What real input costs',
+        path: '/docs/guide/overhead',
+        summary:
+          'Action times, start-up, CPU and delivery waits with real input, next to CDP input and headless Bombadil.',
+      },
+      {
         title: 'Run folders and reports',
         path: '/docs/guide/run-folders',
         summary:
