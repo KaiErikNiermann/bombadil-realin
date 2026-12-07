@@ -707,7 +707,10 @@ impl Chrome {
             .args([
                 "--no-first-run",
                 "--no-default-browser-check",
-                "--disable-gpu",
+                // Software WebGL: on a display with no GPU, Chrome 156 offers no WebGL at all
+                // unless SwiftShader is allowed, and pages that draw with it fail to start.
+                "--use-angle=swiftshader",
+                "--enable-unsafe-swiftshader",
                 "--disable-features=Translate,MediaRouter",
                 "--password-store=basic",
                 "--kiosk",
