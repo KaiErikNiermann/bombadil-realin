@@ -17,6 +17,7 @@ rules:
       - pattern-not-inside: |
           $CMD.kill_on_drop(true);
           ...
+      # Test code. Only a literal module name matches (semgrep 1.186.0 does not match
+      # `#[cfg(test)] mod $M { ... }` in Rust), so this covers the usual `mod tests`.
       - pattern-not-inside: |
-          #[cfg(test)]
-          mod $M { ... }
+          mod tests { ... }

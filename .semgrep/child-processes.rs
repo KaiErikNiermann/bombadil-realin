@@ -26,3 +26,11 @@ async fn chained_on_a_variable() {
     // ok: realin-spawn-without-kill-on-drop
     let _child = cmd.stdout(std::process::Stdio::piped()).kill_on_drop(true).spawn();
 }
+
+#[cfg(test)]
+mod tests {
+    async fn test_code_is_left_alone() {
+        // ok: realin-spawn-without-kill-on-drop
+        let _child = tokio::process::Command::new("true").spawn();
+    }
+}
