@@ -1,6 +1,6 @@
 ---
 title: Run folders and reports
-description: What a run leaves behind, how pages can log their own events, and how runs are summarised.
+description: What a run leaves behind, how pages can log their own events, how runs are summarised, and how to look through a run's events.
 ---
 
 # Run folders and reports
@@ -13,7 +13,7 @@ Every run gets a folder of its own under the runs folder (`--runs-dir`, `runsDir
 | --- | --- |
 | `bombadil.log` | Bombadil's output: each action, and each violation with its property and state |
 | `trace.bin` | Bombadil's trace, for `bombadil browser inspect` |
-| `input.jsonl` | Every CDP mouse, key and text event Bombadil sent, one JSON line each, with how it was carried out and, on the `x11` and `wayland` routes, how long the page took to see it |
+| `input.jsonl` | Every CDP mouse, key and text event Bombadil sent, one JSON line each, with how it was carried out and, on the `x11` and `wayland` routes, how long the page took to see it; and a line for each of Bombadil's actions, before the events it sent ([Events by action](#events-by-action)) |
 | `page-events.jsonl` | What pages posted to the event sink (below) |
 | `chrome.log` | Chrome's standard error |
 | `xvfb.log` | Xvfb's standard error (`x11` and `cdp` routes) |
@@ -21,6 +21,7 @@ Every run gets a folder of its own under the runs folder (`--runs-dir`, `runsDir
 | `xauthority` | The display's cookie (`x11` and `cdp` routes), readable only by its owner |
 | `profile/` | Chrome's profile for the run |
 | `run.json` | The outcome: route, URL, specification, Bombadil's exit code, duration, the summary, `failed` and `problems` (below) |
+| `view/` | Written by `realin view` when asked, not by the run: a page for looking through the run ([The run view](#the-run-view)) |
 
 ## Problems
 
@@ -88,3 +89,22 @@ console.log(summary?.fellBack); // events that went to Chrome over CDP because i
 A non-zero `undelivered` means the page did not see an event the proxy carried out, for example because it was covered or the page was navigating; every measured run on these pages had 0. During a native drag (selected text or a `draggable` element dragged), Chrome sends the page no pointer events until the drag ends: a move counts as seen when it arrives as `dragover`, and the release when it arrives as `dragend`. Before realin counted those, each move of such a drag waited out the proxy's 2 s and was reported undelivered.
 
 A point off the screen (the display is `--width` by `--height`, 1024 by 768 by default) is carried out at the nearest point on it, as a real pointer pushed past the edge stops there, and its line in `input.jsonl` has `clamped` with the point asked for. A move that ends where the pointer already is moves nothing and is not waited for. Before, the X server clamped such moves itself and EIS dropped them, so on the `wayland` route each one waited out the 2 s and was reported undelivered.
+
+## Events by action
+
+```bash
+pnpm exec realin events realin-runs/demo-x11
+pnpm exec realin events --format csv realin-runs/demo-x11 > events.csv
+```
+
+lists every input event of a run, one row each, with the Bombadil action it belongs to: the action's number and its line in `bombadil.log`, then the event's time in seconds since the proxy started, its CDP method and type, its point, its button, click count, key or text, where the input route put the pointer, whether and after how long the page saw it, and notes (a point clamped onto the screen, a `char` event swallowed, text typed differently, a fallback to CDP and its error). `--format` picks a `table` (the default), `csv`, `jsonl` (one event per line) or `json`, one object holding `attribution`, `actions` and `events`. In `json`, each action also has its time since the test started (`atS`), the points it aimed at and the URL of the state it was picked on (both from `trace.bin`), the properties violated in the state it led to, and how many events it sent.
+
+Bombadil prints an action when it picks it and sends its input after that, and realin writes a line with `kind: "action"` into `input.jsonl` as each action line reaches it, on the same clock as the events, so each event belongs to the last action line above it (`attribution: "marked"`). Runs from before these lines have none, and their events are matched to actions by time (`attribution: "estimated"`, with a warning): the two clocks are lined up at the offset under which the most actions start with the event their kind sends first (a press or a move for a click, a key down for a key press) and press no more often than they should. On two new runs, of 742 and 1635 events, the match by time put every event on the same action as the action lines did, and on three older runs every click, drag and key press got exactly its own press and release, except a last drag the time limit cut short.
+
+## The run view
+
+```bash
+pnpm exec realin view realin-runs/demo-x11
+```
+
+writes `view/index.html` into the run folder (`--out` picks another folder) and a `view/states/` folder with the screenshot of each state from `trace.bin`. The page opens from disk with no server. It lists the run's actions, which can be filtered by text or to those with problems (events the page did not see, fallbacks to CDP, clamped points, violations). For the selected action it shows the screenshot Bombadil picked it on, or the one it led to, with its input drawn over it at the page's CSS pixels: the pointer's path, each move, press and release, and the points the action aimed at; events the page did not see are red. Above the screenshot, a timeline shows each action's longest wait for the page across the run, and below it a table lists the action's events, each highlighted with its mark when hovered. The screenshot zooms with the wheel and pans with a middle-button drag or Space and a drag. `#12` at the end of the page's address selects action 12. The screenshots are taken at Chrome's scale of 1, which realin runs with, so a CSS pixel is one pixel of the screenshot.

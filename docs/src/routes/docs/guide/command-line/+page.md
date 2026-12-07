@@ -47,6 +47,22 @@ realin report [--json] <RUNS>...
 
 Summarises run folders as a table, or as a JSON array with `--json` ([Run folders and reports](/docs/guide/run-folders)).
 
+## realin events
+
+```text
+realin events [--format table|csv|json|jsonl] <RUN>
+```
+
+Lists a run's input events, each with the Bombadil action it belongs to ([Events by action](/docs/guide/run-folders#events-by-action)).
+
+## realin view
+
+```text
+realin view [--out DIR] <RUN>
+```
+
+Writes a page for looking through a run, action by action: each action's screenshot with its pointer path, presses and releases drawn over it, a timeline and its events ([The run view](/docs/guide/run-folders#the-run-view)). It goes into `view/` in the run folder unless `--out` names another folder, and prints the page's path.
+
 ## realin doctor
 
 ```text
