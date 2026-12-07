@@ -8,13 +8,13 @@ import { type ActionTemplate, actions, extract, getFingerprint, weighted } from 
 export { noUncaughtExceptions } from "@antithesishq/bombadil/browser/defaults/properties";
 
 const rows = extract((s) =>
-  [...s.document.querySelectorAll("#rows > li")].map((el) => {
-    const r = el.getBoundingClientRect();
+  [...(s.document.querySelector("#rows")?.children ?? [])].map((element) => {
+    const r = element.getBoundingClientRect();
     return {
-      fingerprint: getFingerprint(el),
+      fingerprint: getFingerprint(element),
       point: { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) },
-      selected: el.classList.contains("selected"),
-      editing: el.querySelector("input") !== null,
+      selected: element.classList.contains("selected"),
+      editing: element.querySelector("input") !== null,
     };
   }),
 );

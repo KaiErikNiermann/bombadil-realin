@@ -38,7 +38,7 @@
   const fixed = new URLSearchParams(location.search).has("fixed");
   // Report each click's count to the harness (before the handler, which may throw).
   list.addEventListener("click", (e) => {
-    navigator.sendBeacon("/log", JSON.stringify({ page: "rows", events: [{ type: "click", detail: e.detail }] }));
+    navigator.sendBeacon("/__realin/log", JSON.stringify({ page: "rows", events: [{ type: "click", detail: e.detail }] }));
   }, { capture: true });
 
   const byClickCount = { 1: select, 2: rename };

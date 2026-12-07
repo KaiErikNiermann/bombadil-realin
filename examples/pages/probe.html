@@ -36,7 +36,7 @@
   const box = document.getElementById("box");
   box.addEventListener("pointerdown", (e) => box.setPointerCapture(e.pointerId));
   const flush = () => {
-    if (queue.length) navigator.sendBeacon("/log", JSON.stringify({ page: "probe", events: queue.splice(0) }));
+    if (queue.length) navigator.sendBeacon("/__realin/log", JSON.stringify({ page: "probe", events: queue.splice(0) }));
   };
   setInterval(flush, 250);
   addEventListener("pagehide", flush);
