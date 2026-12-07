@@ -143,6 +143,9 @@ struct ProxyArgs {
     /// Append one JSON line per CDP input event to this file.
     #[arg(long)]
     event_log: Option<PathBuf>,
+    /// Append what pages post to the event sink path (/__realin/log) to this file.
+    #[arg(long)]
+    page_events: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -356,6 +359,7 @@ async fn run_proxy(args: ProxyArgs) -> Result<ExitCode> {
             mode: args.input,
             display: args.display,
             event_log: args.event_log,
+            page_events: args.page_events,
             cookie: None,
             eis_bus: args.eis_bus,
         },
@@ -389,6 +393,7 @@ mod tests {
             eis_bus: eis_bus.map(str::to_owned),
             listen: "127.0.0.1:0".parse().unwrap(),
             event_log: None,
+            page_events: None,
         }
     }
 

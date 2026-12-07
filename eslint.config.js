@@ -43,4 +43,19 @@ export default tseslint.config(
     files: ["eslint.config.js"],
     ...tseslint.configs.disableTypeChecked,
   },
+  {
+    // The page probe realin installs in every page (crates/realin/src/proxy.rs): a plain script.
+    files: ["crates/**/*.js"],
+    ...tseslint.configs.disableTypeChecked,
+    languageOptions: {
+      sourceType: "script",
+      globals: { ...globals.browser },
+      parserOptions: { projectService: false, project: false, program: null },
+    },
+    // Setting page globals and wrapping fetch is what the probe is for.
+    rules: {
+      ...tseslint.configs.disableTypeChecked.rules,
+      "unicorn/no-global-object-property-assignment": "off",
+    },
+  },
 );

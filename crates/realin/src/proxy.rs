@@ -6,7 +6,7 @@
 //! [`Pointer`] steps on the display Chrome runs on, and are answered once the page has seen the
 //! resulting DOM events. Input with no X equivalent stays on CDP.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufWriter, Write as _};
 use std::net::SocketAddr;
@@ -77,37 +77,18 @@ pub struct ProxyConfig {
     pub cookie: Option<XCookie>,
     /// The D-Bus address of the compositor's session bus; required in [`InputMode::Wayland`].
     pub eis_bus: Option<String>,
+    /// Where to append what pages post to the event sink path (`/__realin/log`), if anywhere.
+    pub page_events: Option<PathBuf>,
 }
 
 /// Installed in every document of every page session the proxy injects into. It counts
 /// trusted mouse and key events by type, so the proxy can tell when an injected event has
 /// reached the page, and keeps the last mouse event's client coordinates for calibration.
 /// `doc` changes on navigation.
-pub const PROBE_SOURCE: &str = r#"
-(() => {
-  if (window.__realinSeen) return;
-  const s = (window.__realinSeen = {
-    doc: Math.random().toString(36).slice(2), mousemove: 0, mousedown: 0, mouseup: 0,
-    keydown: 0, keyup: 0, x: -1, y: -1,
-  });
-  // Each mouse event counts with its pointer event: a page that cancels the mouse's
-  // pointerdown also cancels mousemove, mousedown and mouseup until the button is released,
-  // but the pointer events still arrive.
-  for (const [type, pointer] of [["mousemove", "pointermove"], ["mousedown", "pointerdown"], ["mouseup", "pointerup"]]) {
-    const count = (e) => {
-      if (!e.isTrusted) return;
-      s[type]++;
-      s.x = e.clientX;
-      s.y = e.clientY;
-    };
-    addEventListener(type, count, { capture: true });
-    addEventListener(pointer, (e) => { if (e.pointerType === "mouse") count(e); }, { capture: true });
-  }
-  for (const type of ["keydown", "keyup"]) {
-    addEventListener(type, (e) => { if (e.isTrusted) s[type]++; }, { capture: true });
-  }
-})();
-"#;
+pub const PROBE_SOURCE: &str = include_str!("probe.js");
+
+/// The CDP binding the probe talks to the proxy through: page input requests and sink posts.
+pub const BINDING: &str = "__realinBinding";
 
 /// The CDP methods the input worker handles; everything else is forwarded as it comes.
 const INPUT_METHODS: [&str; 3] = [
@@ -227,6 +208,7 @@ pub fn start_with_pointer(
     let addr = listener.local_addr()?;
     let shared = Arc::new(Shared {
         log: EventLog::open(config.event_log.as_ref())?,
+        page_events: PageEvents::open(config.page_events.as_ref())?,
         pointer: pointer.map(|pointer| {
             Mutex::new(PacedPointer {
                 pointer,
@@ -268,6 +250,7 @@ pub fn start_with_pointer(
 
 struct Shared {
     config: ProxyConfig,
+    page_events: PageEvents,
     pointer: Option<Mutex<PacedPointer>>,
     log: EventLog,
     http: reqwest::Client,
@@ -281,15 +264,7 @@ struct EventLog {
 
 impl EventLog {
     fn open(path: Option<&PathBuf>) -> Result<Self> {
-        let file = path
-            .map(|p| {
-                File::options()
-                    .create(true)
-                    .append(true)
-                    .open(p)
-                    .with_context(|| format!("cannot open event log {}", p.display()))
-            })
-            .transpose()?;
+        let file = open_append(path, "event log")?;
         Ok(Self {
             t0: Instant::now(),
             file: file.map(|f| StdMutex::new(BufWriter::new(f))),
@@ -307,6 +282,69 @@ impl EventLog {
             warn!(%err, "cannot write the event log");
         }
     }
+}
+
+/// Open `path` for appending, if there is one; `what` names it in the error.
+fn open_append(path: Option<&PathBuf>, what: &str) -> Result<Option<File>> {
+    path.map(|p| {
+        File::options()
+            .create(true)
+            .append(true)
+            .open(p)
+            .with_context(|| format!("cannot open {what} {}", p.display()))
+    })
+    .transpose()
+}
+
+/// What pages post to the event sink, one line per post, as the page server's sink writes it.
+struct PageEvents {
+    file: Option<StdMutex<File>>,
+}
+
+impl PageEvents {
+    fn open(path: Option<&PathBuf>) -> Result<Self> {
+        Ok(Self {
+            file: open_append(path, "page events")?.map(StdMutex::new),
+        })
+    }
+
+    fn write(&self, body: &str) {
+        let (Some(file), Some(line)) = (&self.file, sink_line(body)) else {
+            return;
+        };
+        let mut file = file.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(err) = file.write_all(line.as_bytes()) {
+            warn!(%err, "cannot write page events");
+        }
+    }
+}
+
+/// One post to the event sink as a line of `page-events.jsonl`, or `None` for an empty post.
+#[must_use]
+pub fn sink_line(body: &str) -> Option<String> {
+    let line = body.replace('\n', " ");
+    let line = line.trim();
+    (!line.is_empty()).then(|| format!("{line}\n"))
+}
+
+/// A request a page made through the binding, to settle once it is carried out.
+struct PageRequest {
+    seq: u64,
+    session: Option<String>,
+}
+
+/// An input event for the worker: from the client, or from a page through the binding.
+struct Queued {
+    value: Value,
+    from_page: Option<PageRequest>,
+}
+
+/// What a page sends over [`BINDING`].
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum BindingCall {
+    Input { seq: u64, params: Value },
+    Log { body: String },
 }
 
 /// Whether a request may reach the browser.
@@ -426,11 +464,13 @@ async fn bridge(shared: Arc<Shared>, down: WebSocket, url: &str) -> Result<()> {
     // nosemgrep: rcp-unbounded-channel
     let (down_tx, mut down_rx) = mpsc::unbounded_channel::<String>();
     // nosemgrep: rcp-unbounded-channel
-    let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Value>();
+    let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Queued>();
     let link = Arc::new(Link {
         shared,
         up_tx,
         down_tx,
+        input_tx,
+        known_sessions: StdMutex::new(HashSet::new()),
         pending: StdMutex::new(HashMap::new()),
         next_id: AtomicU64::new(PRIVATE_ID_BASE),
         sessions: Mutex::new(HashMap::new()),
@@ -463,9 +503,13 @@ async fn bridge(shared: Arc<Shared>, down: WebSocket, url: &str) -> Result<()> {
             match msg? {
                 DownMessage::Text(text) => {
                     let value: Value = serde_json::from_str(text.as_str())?;
+                    link.note_session(value.get("sessionId").and_then(Value::as_str))?;
                     let method = value.get("method").and_then(Value::as_str);
                     if method.is_some_and(|m| INPUT_METHODS.contains(&m)) {
-                        input_tx.send(value)?;
+                        link.input_tx.send(Queued {
+                            value,
+                            from_page: None,
+                        })?;
                     } else {
                         link.up_tx.send(text.as_str().to_owned())?;
                     }
@@ -478,10 +522,17 @@ async fn bridge(shared: Arc<Shared>, down: WebSocket, url: &str) -> Result<()> {
     };
     let input_worker = async {
         // One worker keeps input events in the order the client sent them.
-        while let Some(value) = input_rx.recv().await {
-            if let Err(err) = link.handle_input(&value).await {
-                warn!(%err, "input event failed; forwarding it to Chrome instead");
-                link.up_tx.send(value.to_string())?;
+        while let Some(Queued { value, from_page }) = input_rx.recv().await {
+            let delivered = match link.handle_input(&value, from_page.is_none()).await {
+                Ok(delivered) => delivered,
+                Err(err) => {
+                    warn!(%err, "input event failed; forwarding it to Chrome instead");
+                    link.up_tx.send(value.to_string())?;
+                    false
+                }
+            };
+            if let Some(request) = from_page {
+                link.settle(&request, delivered).await;
             }
         }
         Ok(())
@@ -530,7 +581,6 @@ struct Waited {
 
 #[derive(Default)]
 struct SessionState {
-    probe_installed: bool,
     offset: Option<(f64, f64)>,
 }
 
@@ -539,6 +589,9 @@ struct Link {
     shared: Arc<Shared>,
     up_tx: mpsc::UnboundedSender<String>,
     down_tx: mpsc::UnboundedSender<String>,
+    input_tx: mpsc::UnboundedSender<Queued>,
+    /// Sessions the probe and binding were set up in ("" for the connection's own target).
+    known_sessions: StdMutex<HashSet<String>>,
     pending: StdMutex<HashMap<u64, oneshot::Sender<Value>>>,
     next_id: AtomicU64,
     sessions: Mutex<HashMap<String, SessionState>>,
@@ -546,6 +599,9 @@ struct Link {
 
 impl Link {
     fn on_browser_message(&self, text: &str) -> Result<()> {
+        if text.contains(r#""method":"Runtime.bindingCalled""#) && self.on_binding(text)? {
+            return Ok(());
+        }
         if let Some(id) = response_id(text).filter(|id| *id >= PRIVATE_ID_BASE) {
             let waiter = self
                 .pending
@@ -558,6 +614,109 @@ impl Link {
             }
         }
         self.down_tx.send(text.to_owned())?;
+        Ok(())
+    }
+
+    /// Take a call of [`BINDING`] from a page; `false` when the event is some other binding's.
+    fn on_binding(&self, text: &str) -> Result<bool> {
+        let event: Value = serde_json::from_str(text)?;
+        if event.pointer("/params/name").and_then(Value::as_str) != Some(BINDING) {
+            return Ok(false);
+        }
+        let session = event.get("sessionId").and_then(Value::as_str);
+        let payload = event
+            .pointer("/params/payload")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        match serde_json::from_str::<BindingCall>(payload) {
+            Ok(BindingCall::Log { body }) => self.shared.page_events.write(&body),
+            Ok(BindingCall::Input { seq, params }) => {
+                // Only mouse events are taken from pages, and only well-formed ones.
+                if let Err(err) = serde_json::from_value::<MouseEventParams>(params.clone()) {
+                    warn!(%err, "a page asked for a mouse event realin cannot read; ignoring it");
+                    return Ok(true);
+                }
+                let id = self.private_id();
+                let mut value =
+                    json!({ "id": id, "method": "Input.dispatchMouseEvent", "params": params });
+                if let Some(session) = session {
+                    value["sessionId"] = json!(session);
+                }
+                self.input_tx.send(Queued {
+                    value,
+                    from_page: Some(PageRequest {
+                        seq,
+                        session: session.map(str::to_owned),
+                    }),
+                })?;
+            }
+            Err(err) => warn!(%err, "a page sent realin's binding something it cannot read"),
+        }
+        Ok(true)
+    }
+
+    /// Set up a session the client uses for the first time: the binding and the probe, in this
+    /// page and every document it loads later. Sent ahead of the client's own message, without
+    /// waiting; a target that has no page (the browser, a worker) answers with errors, which
+    /// are dropped.
+    fn note_session(&self, session: Option<&str>) -> Result<()> {
+        let key = session.unwrap_or_default();
+        let is_new = self
+            .known_sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.to_owned());
+        if !is_new {
+            return Ok(());
+        }
+        self.send_private("Runtime.addBinding", &json!({ "name": BINDING }), session)?;
+        self.send_private(
+            "Page.addScriptToEvaluateOnNewDocument",
+            &json!({ "source": PROBE_SOURCE }),
+            session,
+        )?;
+        self.send_private(
+            "Runtime.evaluate",
+            &json!({ "expression": PROBE_SOURCE }),
+            session,
+        )
+    }
+
+    /// Tell the page a request it made is carried out, and whether it saw the event.
+    async fn settle(&self, request: &PageRequest, delivered: bool) {
+        let expression = format!("window.__realin?._settle({}, {delivered})", request.seq);
+        if let Err(err) = self
+            .call(
+                "Runtime.evaluate",
+                json!({ "expression": expression }),
+                request.session.as_deref(),
+            )
+            .await
+        {
+            // The page may have navigated away; nothing waits for the answer then.
+            warn!(%err, "cannot settle a page's input request");
+        }
+    }
+
+    fn private_id(&self) -> u64 {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        // The reply comes back to a waiter nobody listens to, so it is dropped rather than
+        // passed to the client.
+        let (tx, _) = oneshot::channel();
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, tx);
+        id
+    }
+
+    /// Send the proxy's own CDP command without waiting for its reply.
+    fn send_private(&self, method: &str, params: &Value, session: Option<&str>) -> Result<()> {
+        let mut msg = json!({ "id": self.private_id(), "method": method, "params": params });
+        if let Some(session) = session {
+            msg["sessionId"] = json!(session);
+        }
+        self.up_tx.send(msg.to_string())?;
         Ok(())
     }
 
@@ -642,27 +801,12 @@ impl Link {
         }
     }
 
-    /// Install the probe in a page session and calibrate its viewport offset, once.
+    /// Calibrate a page session's viewport offset, once.
     async fn ensure_session(&self, session: Option<&str>) -> Result<(f64, f64)> {
         let mut sessions = self.sessions.lock().await;
         let state = sessions
             .entry(session.unwrap_or_default().to_owned())
             .or_default();
-        if !state.probe_installed {
-            self.call(
-                "Page.addScriptToEvaluateOnNewDocument",
-                json!({ "source": PROBE_SOURCE }),
-                session,
-            )
-            .await?;
-            self.call(
-                "Runtime.evaluate",
-                json!({ "expression": PROBE_SOURCE }),
-                session,
-            )
-            .await?;
-            state.probe_installed = true;
-        }
         if let Some(offset) = state.offset {
             return Ok(offset);
         }
@@ -701,7 +845,9 @@ impl Link {
         Ok(offset)
     }
 
-    async fn handle_input(&self, value: &Value) -> Result<()> {
+    /// Carry out one input event and log it. A client's event is answered to the client
+    /// (`reply`); a page's own request is not. Returns whether the page saw the event.
+    async fn handle_input(&self, value: &Value, reply: bool) -> Result<bool> {
         let raw_params = value.get("params").cloned().unwrap_or(Value::Null);
         let method = value.get("method").and_then(Value::as_str).unwrap_or("");
         let session = value.get("sessionId").and_then(Value::as_str);
@@ -709,7 +855,8 @@ impl Link {
         let mut event =
             json!({ "kind": "cdp", "mode": mode.as_str(), "method": method, "params": raw_params });
         if mode == InputMode::Cdp {
-            return self.forward(value, event);
+            self.forward(value, event)?;
+            return Ok(true);
         }
         let offset = self.ensure_session(session).await?;
         let mut pointer = self.pointer()?.lock().await;
@@ -723,11 +870,15 @@ impl Link {
                         event["steps"] = json!(steps.len());
                         self.inject(&mut pointer, session, &steps).await?
                     }
-                    Ok(Translation::Forward) => return self.forward(value, event),
+                    Ok(Translation::Forward) => {
+                        self.forward(value, event)?;
+                        return Ok(true);
+                    }
                     Err(err) => {
                         warn!(%err, "cannot inject; forwarding the event over CDP");
                         event["error"] = json!(err.to_string());
-                        return self.forward(value, event);
+                        self.forward(value, event)?;
+                        return Ok(true);
                     }
                 }
             }
@@ -742,7 +893,10 @@ impl Link {
                         event["swallowed"] = json!(true);
                         true
                     }
-                    KeyTranslation::Forward => return self.forward(value, event),
+                    KeyTranslation::Forward => {
+                        self.forward(value, event)?;
+                        return Ok(true);
+                    }
                 }
             }
             "Input.insertText" => {
@@ -770,18 +924,26 @@ impl Link {
                 }
                 delivered
             }
-            _ => return self.forward(value, event),
+            _ => {
+                self.forward(value, event)?;
+                return Ok(true);
+            }
         };
         event["waited_ms"] = json!((started.elapsed().as_secs_f64() * 1e4).round() / 10.0);
         event["delivered"] = json!(delivered);
+        if !reply {
+            event["from_page"] = json!(true);
+        }
         self.shared.log.write(event);
 
-        let mut reply = json!({ "id": value.get("id"), "result": {} });
-        if let Some(session) = session {
-            reply["sessionId"] = json!(session);
+        if reply {
+            let mut answer = json!({ "id": value.get("id"), "result": {} });
+            if let Some(session) = session {
+                answer["sessionId"] = json!(session);
+            }
+            self.down_tx.send(answer.to_string())?;
         }
-        self.down_tx.send(reply.to_string())?;
-        Ok(())
+        Ok(delivered)
     }
 
     /// Log `event` and send `value` on to Chrome as it is.
@@ -875,6 +1037,7 @@ mod tests {
                 event_log: None,
                 cookie: None,
                 eis_bus: None,
+                page_events: None,
             },
             TcpListener::bind("127.0.0.1:0").await.unwrap(),
         )

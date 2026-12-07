@@ -215,6 +215,7 @@ pub async fn run(opts: &RunOptions) -> Result<RunOutcome> {
                 event_log: Some(opts.run_dir.join("input.jsonl")),
                 cookie: desktop.cookie().cloned(),
                 eis_bus: desktop.eis_bus().map(str::to_owned),
+                page_events: Some(opts.run_dir.join("page-events.jsonl")),
             },
             TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?,
         )
@@ -780,18 +781,16 @@ struct Pages {
 
 /// Append one posted body to the page event log as a line.
 async fn append(State(sink): State<PathBuf>, body: Bytes) -> StatusCode {
-    let line = String::from_utf8_lossy(&body).replace('\n', " ");
-    if line.trim().is_empty() {
+    let Some(line) = proxy::sink_line(&String::from_utf8_lossy(&body)) else {
         return StatusCode::NO_CONTENT;
-    }
+    };
     let write = async {
         let mut file = tokio::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&sink)
             .await?;
-        file.write_all(format!("{}\n", line.trim()).as_bytes())
-            .await
+        file.write_all(line.as_bytes()).await
     };
     match write.await {
         Ok(()) => StatusCode::NO_CONTENT,
