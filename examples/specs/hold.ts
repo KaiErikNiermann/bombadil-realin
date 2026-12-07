@@ -1,5 +1,6 @@
 /**
- * Spec for pages/hold.html: a press held over the pad, a drag with pauses, and hovers, all as
+ * Spec for pages/hold.html: a press held over the pad, a drag with pauses, hovers, and a native
+ * drag of the draggable handle, all as
  * custom actions that ask realin for real input through `window.__realin`. Under Bombadil alone
  * (no realin) the actions throw, since there is nothing to ask.
  */
@@ -12,6 +13,10 @@ export { noConsoleErrors, noUncaughtExceptions } from "@antithesishq/bombadil/br
 
 const pad = extract((s) => {
   const element = s.document.querySelector("#pad");
+  return element ? centre(element) : null;
+});
+const handle = extract((s) => {
+  const element = s.document.querySelector("#handle");
   return element ? centre(element) : null;
 });
 const untrusted = extract((s) => s.document.documentElement.dataset.untrusted ?? "");
@@ -47,6 +52,10 @@ export const holdActions = weighted([
   [50, actions((): ActionTemplate[] => {
     const p = pad.current;
     return p ? [holdDrag(p.x - 100, p.y, p.x + 100, p.y + 40, 6, 300), holdDrag(p.x, p.y, p.x, p.y, 1, 600)] : [];
+  })],
+  [20, actions((): ActionTemplate[] => {
+    const h = handle.current;
+    return h ? [holdDrag(h.x, h.y, h.x + 200, h.y - 150, 6, 100)] : [];
   })],
   [40, actions((): ActionTemplate[] => {
     const p = pad.current;

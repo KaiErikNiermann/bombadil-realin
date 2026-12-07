@@ -64,4 +64,4 @@ console.log(summary?.undelivered); // injected events the page did not see in ti
 | `dblclicks` | `dblclick` events the page posted |
 | `undelivered` | Injected events the page did not report seeing within the proxy's wait |
 
-A non-zero `undelivered` means the page did not see an event the proxy carried out, for example because it was covered or the page was navigating; every measured run on these pages had 0.
+A non-zero `undelivered` means the page did not see an event the proxy carried out, for example because it was covered or the page was navigating; every measured run on these pages had 0. During a native drag (selected text or a `draggable` element dragged), Chrome sends the page no pointer events until the drag ends: a move counts as seen when it arrives as `dragover`, and the release when it arrives as `dragend`. Before realin counted those, each move of such a drag waited out the proxy's 2 s and was reported undelivered.

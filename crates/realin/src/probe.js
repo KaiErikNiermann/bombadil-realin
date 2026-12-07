@@ -1,8 +1,8 @@
 // realin's page probe, installed in every page session the proxy sees (proxy.rs, PROBE_SOURCE).
 //
-// 1. `__realinSeen` counts the trusted mouse and key events that reached the page, so the proxy
-//    knows when an injected event has arrived, and keeps the last mouse event's client
-//    coordinates for calibration. `doc` changes on navigation.
+// 1. `__realinSeen` counts the trusted mouse, pointer, native-drag and key events that reached the
+//    page, so the proxy knows when an injected event has arrived, and keeps the last mouse
+//    event's client coordinates for calibration. `doc` changes on navigation.
 // 2. `__realin` lets the page itself (a Bombadil custom action) ask for real input: each call
 //    goes to the proxy over the `__realinBinding` CDP binding and resolves, with whether the page
 //    saw the event, once the proxy has carried it out on the run's input route.
@@ -18,6 +18,10 @@
   // pointerdown also cancels mousemove, mousedown and mouseup until the button is released,
   // but the pointer events still arrive.
   const counters = [["mousemove", "pointermove"], ["mousedown", "pointerdown"], ["mouseup", "pointerup"]];
+  // During a native drag (selected text or a draggable element dragged) the page gets no
+  // pointer or mouse events until the drag ends: each move arrives as `dragover` and the release
+  // as `dragend`, so those count as the move and the release.
+  const native = new Map([["mousemove", "dragover"], ["mouseup", "dragend"]]);
   for (const [type, pointer] of counters) {
     const count = (event) => {
       if (!event.isTrusted) return;
@@ -29,6 +33,8 @@
     addEventListener(pointer, (event) => {
       if (event.pointerType === "mouse") count(event);
     }, { capture: true });
+    const drag = native.get(type);
+    if (drag) addEventListener(drag, count, { capture: true });
   }
   addEventListener("keydown", (event) => {
     if (event.isTrusted) seen.keydown += 1;

@@ -144,6 +144,9 @@ describe.runIf(isEnabled)("page input and the sink without --serve", () => {
         expect(events.filter((event) => event.type === "pointerup").length).toBeGreaterThan(0);
         expect(events.filter((event) => event.type === "pointermove" && event.buttons === 1).length).toBeGreaterThan(0);
         expect(events.filter((event) => event.type === "pointermove" && event.buttons === 0).length).toBeGreaterThan(0);
+        // A native drag of the handle: its moves and release reach the page as drag events,
+        // which count as delivered (undelivered is 0 above), so the drag does not stall the run.
+        if (input === "x11") expect(events.filter((event) => event.type === "dragend").length).toBeGreaterThan(0);
       } finally {
         server.close();
       }
