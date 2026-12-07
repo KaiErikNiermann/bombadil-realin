@@ -14,6 +14,10 @@ rules:
       - metavariable-regex:
           metavariable: $RECV
           regex: ^(?![\s\S]*\.kill_on_drop\(true\))
+      # std::process::Command has no kill_on_drop; a std Child needs its own guard.
+      - metavariable-regex:
+          metavariable: $RECV
+          regex: ^(?!std::process::Command::new)
       - pattern-not-inside: |
           $CMD.kill_on_drop(true);
           ...

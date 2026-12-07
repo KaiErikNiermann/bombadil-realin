@@ -27,6 +27,11 @@ async fn chained_on_a_variable() {
     let _child = cmd.stdout(std::process::Stdio::piped()).kill_on_drop(true).spawn();
 }
 
+fn std_command_has_no_kill_on_drop() {
+    // ok: realin-spawn-without-kill-on-drop
+    let _child = std::process::Command::new("true").arg("x").spawn();
+}
+
 #[cfg(test)]
 mod tests {
     async fn test_code_is_left_alone() {
