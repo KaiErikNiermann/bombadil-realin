@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Rows</title>
+<style>
+  body { margin: 0; font: 16px system-ui, sans-serif; }
+  ul { list-style: none; margin: 40px; padding: 0; inline-size: 320px; display: grid; gap: 8px; }
+  li { block-size: 48px; display: flex; align-items: center; padding-inline: 12px; background: #eee; user-select: none; }
+  li.selected { background: #9cf; }
+  li input { font: inherit; inline-size: 100%; }
+</style>
+</head>
+<body>
+<ul id="rows">
+  <li>Groceries</li><li>Taxes</li><li>Dentist</li><li>Call mum</li>
+</ul>
+<script>
+  // A list where one click selects a row and a double click renames it. The click handler picks
+  // what to do from the click count in `event.detail`, and only knows the counts 1 and 2: this
+  // is the planted bug. A real triple click (`detail` 3) calls `undefined` and throws.
+  const list = document.getElementById("rows");
+
+  function select(row) {
+    for (const r of list.children) r.classList.toggle("selected", r === row);
+  }
+
+  function rename(row) {
+    if (row.querySelector("input")) return;
+    const input = document.createElement("input");
+    input.value = row.textContent;
+    row.replaceChildren(input);
+    input.focus();
+    input.addEventListener("blur", () => row.replaceChildren(input.value || "untitled"));
+  }
+
+  // `rows.html?fixed` is the negative control: counts above 2 act as a double click.
+  const fixed = new URLSearchParams(location.search).has("fixed");
+  // Report each click's count to the harness (before the handler, which may throw).
+  list.addEventListener("click", (e) => {
+    navigator.sendBeacon("/log", JSON.stringify({ page: "rows", events: [{ type: "click", detail: e.detail }] }));
+  }, { capture: true });
+
+  const byClickCount = { 1: select, 2: rename };
+  for (const row of list.children) {
+    row.addEventListener("click", (e) => byClickCount[fixed ? Math.min(e.detail, 2) : e.detail](row));
+  }
+</script>
+</body>
+</html>
