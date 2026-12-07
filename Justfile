@@ -158,6 +158,10 @@ probe-keys time="45s": build-rust
 clicks repeat="3": build-rust
     "{{ binary_link }}" clicks --runs-dir "{{ runs }}" --repeat "{{ repeat }}"
 
+# Measure real input's overhead next to CDP input and headless Bombadil (5 x 30 s: about 33 min)
+bench-overhead samples="5" time="30": build-rust
+    node bench/overhead.ts --samples "{{ samples }}" --time "{{ time }}" --out "{{ artifacts }}/bench/overhead"
+
 # Step the wall clock (sudo) during a demo run; mode flip (+-step s each second) or hold
 clock-step step="5" time="30" mode="flip": build-rust
     scripts/clock-step/run.sh "{{ step }}" "{{ time }}" "{{ mode }}"
