@@ -14,9 +14,9 @@ use serde::{Deserialize, Serialize};
 /// directions count as `Scrolling`), or a custom action's `name(arguments)`.
 static ACTION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"^(?:\d\d:)?\d\d:\d\d\.\d+ (?:(Going back|Going forward|Reloading page|Waiting|Double-clicking|",
-        r"Clicking|Typing|Pressing|Scrolling|Setting file input|Dragging|Setting viewport)",
-        r"|([A-Za-z_$][\w$]*)\()",
+        r"^(?:(\d\d):)?(\d\d):(\d\d\.\d+) ((?:(Going back|Going forward|Reloading page|",
+        r"Waiting|Double-clicking|Clicking|Typing|Pressing|Scrolling|Setting file input|",
+        r"Dragging|Setting viewport)|([A-Za-z_$][\w$]*)\().*)$",
     ))
     .expect("valid regex")
 });
@@ -65,6 +65,37 @@ struct InputEvent {
     fell_back: bool,
 }
 
+/// One action line of Bombadil's log.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActionLine<'a> {
+    /// Seconds since the test started, by Bombadil's clock.
+    pub at_s: f64,
+    /// The line without its time, such as `Clicking <li> (x: 200.0, y: 176.0)`.
+    pub text: &'a str,
+    /// The verb (`Clicking`), or a custom action's name with `()` (`holdDrag()`).
+    pub name: String,
+}
+
+/// The action on `line` from Bombadil's output, if it is an action line.
+#[must_use]
+pub fn parse_action(line: &str) -> Option<ActionLine<'_>> {
+    let m = ACTION.captures(line)?;
+    let number = |i: usize| m.get(i).map_or(Ok(0.0), |g| g.as_str().parse::<f64>());
+    let at_s = number(1).ok()? * 3600.0 + number(2).ok()? * 60.0 + number(3).ok()?;
+    // A custom action runs in the page, so its input never passes through realin; the `()`
+    // marks it as one in the report.
+    let name = match (m.get(5), m.get(6)) {
+        (Some(verb), _) => verb.as_str().to_owned(),
+        (None, Some(custom)) => format!("{}()", custom.as_str()),
+        (None, None) => unreachable!("the regex matches one of its two groups"),
+    };
+    Some(ActionLine {
+        at_s,
+        text: m.get(4).map_or("", |g| g.as_str()),
+        name,
+    })
+}
+
 /// Summarise one run folder.
 ///
 /// # Errors
@@ -81,15 +112,8 @@ pub fn summarise(run_dir: &Path) -> Result<RunSummary> {
     let log =
         std::fs::read_to_string(&log).with_context(|| format!("cannot read {}", log.display()))?;
     for line in log.lines() {
-        if let Some(m) = ACTION.captures(line) {
-            // A custom action runs in the page, so its input never passes through realin; the
-            // `()` marks it as one in the report.
-            let name = match (m.get(1), m.get(2)) {
-                (Some(verb), _) => verb.as_str().to_owned(),
-                (None, Some(custom)) => format!("{}()", custom.as_str()),
-                (None, None) => unreachable!("the regex matches one of its two groups"),
-            };
-            *summary.actions.entry(name).or_default() += 1;
+        if let Some(action) = parse_action(line) {
+            *summary.actions.entry(action.name).or_default() += 1;
         } else if let Some(m) = VIOLATION.captures(line) {
             *summary.violations.entry(m[1].to_owned()).or_default() += 1;
         }
@@ -234,6 +258,18 @@ mod tests {
             s.actions,
             BTreeMap::from([("Clicking".into(), 1), ("Typing".into(), 1)])
         );
+    }
+
+    #[test]
+    fn an_action_line_gives_its_time_text_and_name() {
+        let a = parse_action("01:02:03.250 holdDrag(1, 2)").unwrap();
+        assert_eq!(
+            (a.at_s, a.text, a.name.as_str()),
+            (3723.25, "holdDrag(1, 2)", "holdDrag()")
+        );
+        let a = parse_action("00:01.500 Pressing a (code: 65)").unwrap();
+        assert_eq!((a.at_s, a.name.as_str()), (1.5, "Pressing"));
+        assert_eq!(parse_action("noUncaughtExceptions was violated:"), None);
     }
 
     #[test]

@@ -247,7 +247,13 @@ pub async fn run(opts: &RunOptions) -> Result<RunOutcome> {
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
         let mut stop_tx = Some(stop_tx);
         let proxy_url = proxy.url();
-        let bombadil = run_bombadil(opts, &url, &proxy_url, stop_rx);
+        let mut actions = 0;
+        let bombadil = run_bombadil(opts, &url, &proxy_url, stop_rx, |line| {
+            if report::parse_action(line).is_some() {
+                proxy.note_action(actions, line);
+                actions += 1;
+            }
+        });
         let mut bombadil = Box::pin(bombadil);
         let mut watch = tokio::time::interval(WATCH_INTERVAL);
         let end = loop {
@@ -1038,6 +1044,7 @@ async fn run_bombadil(
     url: &str,
     proxy_url: &str,
     stop: tokio::sync::oneshot::Receiver<()>,
+    mut on_line: impl FnMut(&str),
 ) -> Result<BombadilEnd> {
     let mut cmd = Command::new(&opts.bombadil);
     cmd.args([
@@ -1104,6 +1111,7 @@ async fn run_bombadil(
             }
         };
         if let Some(line) = line {
+            on_line(&line);
             log.write_all(line.as_bytes()).await?;
             log.write_all(b"\n").await?;
             stdout.write_all(line.as_bytes()).await?;

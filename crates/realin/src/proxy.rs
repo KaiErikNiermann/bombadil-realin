@@ -140,6 +140,7 @@ const PRIVATE_ID_BASE: u64 = 2_000_000_000;
 /// A running proxy.
 pub struct ProxyHandle {
     pub addr: SocketAddr,
+    log: EventLog,
     shutdown: Option<oneshot::Sender<()>>,
     task: JoinHandle<std::io::Result<()>>,
 }
@@ -149,6 +150,15 @@ impl ProxyHandle {
     #[must_use]
     pub fn url(&self) -> String {
         format!("http://{}", self.addr)
+    }
+
+    /// Write a line for one of Bombadil's actions to the event log, on the same clock as the
+    /// input events, so the events that follow it can be told apart from the next action's.
+    ///
+    /// `index` counts actions from 0 and `line` is the action's line in Bombadil's output.
+    pub fn note_action(&self, index: usize, line: &str) {
+        self.log
+            .write(json!({ "kind": "action", "index": index, "line": line }));
     }
 
     /// Whether the proxy has stopped on its own (it runs until [`Self::shutdown`]).
@@ -216,8 +226,9 @@ pub fn start_with_pointer(
         bail!("{} input mode needs a pointer", config.mode.as_str());
     }
     let addr = listener.local_addr()?;
+    let log = EventLog::open(config.event_log.as_ref())?;
     let shared = Arc::new(Shared {
-        log: EventLog::open(config.event_log.as_ref())?,
+        log: log.clone(),
         page_events: PageEvents::open(config.page_events.as_ref())?,
         pointer: pointer.map(|pointer| {
             Mutex::new(PacedPointer {
@@ -253,6 +264,7 @@ pub fn start_with_pointer(
     });
     Ok(ProxyHandle {
         addr,
+        log,
         shutdown: Some(tx),
         task,
     })
@@ -266,10 +278,12 @@ struct Shared {
     http: reqwest::Client,
 }
 
-/// Appends one JSON object per line, with seconds since the proxy started as `t`.
+/// Appends one JSON object per line, with seconds since the proxy started as `t`; clones write
+/// to the same file on the same clock.
+#[derive(Clone)]
 struct EventLog {
     t0: Instant,
-    file: Option<StdMutex<BufWriter<File>>>,
+    file: Option<Arc<StdMutex<BufWriter<File>>>>,
 }
 
 impl EventLog {
@@ -277,7 +291,7 @@ impl EventLog {
         let file = open_append(path, "event log")?;
         Ok(Self {
             t0: Instant::now(),
-            file: file.map(|f| StdMutex::new(BufWriter::new(f))),
+            file: file.map(|f| Arc::new(StdMutex::new(BufWriter::new(f)))),
         })
     }
 
