@@ -35,7 +35,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tracing::{info, warn};
 
 use crate::translate::{DomEvent, MouseEventParams, ScreenPoint, Step, Translation, translate};
-use crate::xinput::{Pointer, XTestPointer};
+use crate::xinput::{Pointer, XCookie, XTestPointer};
 
 /// How mouse events reach the browser.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, serde::Serialize, Deserialize)]
@@ -67,6 +67,8 @@ pub struct ProxyConfig {
     pub display: Option<String>,
     /// Where to append one JSON line per CDP mouse event, if anywhere.
     pub event_log: Option<PathBuf>,
+    /// The display's auth cookie; without one, the usual `XAUTHORITY` lookup applies.
+    pub cookie: Option<XCookie>,
 }
 
 /// Installed in every document of every page session the proxy injects into. It counts
@@ -138,7 +140,10 @@ pub fn start(config: ProxyConfig, listener: TcpListener) -> Result<ProxyHandle> 
                 .display
                 .as_deref()
                 .context("x11 input mode needs an X display")?;
-            Some(Box::new(XTestPointer::connect(display)?))
+            Some(Box::new(XTestPointer::connect(
+                display,
+                config.cookie.as_ref(),
+            )?))
         }
     };
     start_with_pointer(config, listener, pointer)

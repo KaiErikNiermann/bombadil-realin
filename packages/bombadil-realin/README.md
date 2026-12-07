@@ -56,7 +56,7 @@ const proxy = await startProxy({ upstream: "127.0.0.1:9222", display: ":3", even
 await proxy.close();
 ```
 
-The proxy listens only on loopback and refuses requests with a non-local `Host` or any `Origin` header, as Chrome's own debugging port does.
+The proxy listens only on loopback and refuses requests with a non-local `Host` or any `Origin` header, as Chrome's own debugging port does. It connects to the display with the usual `XAUTHORITY` lookup; `run` instead gives each run's display a random cookie, so other local users cannot connect to it.
 
 ## Summaries
 

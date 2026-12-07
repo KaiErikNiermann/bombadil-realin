@@ -26,6 +26,7 @@ use tracing::{info, warn};
 use crate::options::TimeLimit;
 use crate::proxy::{self, InputMode, ProxyConfig};
 use crate::report::{self, RunSummary};
+use crate::xinput::XCookie;
 
 /// The path pages post JSON lines to, when the harness serves them.
 pub const EVENT_SINK_PATH: &str = "/__realin/log";
@@ -84,24 +85,67 @@ pub fn find_chrome() -> Result<PathBuf> {
     .context("no Chrome or Chromium found on PATH; set REALIN_CHROME or pass --chrome")
 }
 
-/// Find Bombadil's native binary: `REALIN_BOMBADIL`, then the npm package under a
-/// `node_modules` in or above the current folder, then `bombadil` on `PATH`.
+/// Find Bombadil's native binary: `REALIN_BOMBADIL`, then the npm package in the current
+/// project (see [`find_in_project`]), then `bombadil` on `PATH`.
 ///
 /// # Errors
 ///
-/// None is found.
+/// None is found, or the project's copy is not safe to run.
 pub fn find_bombadil() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("REALIN_BOMBADIL") {
         return Ok(path.into());
     }
     let package_binary = Path::new("node_modules/@antithesishq/bombadil/binaries")
         .join(format!("bombadil-linux-{}", bombadil_arch()));
-    std::env::current_dir()?
-        .ancestors()
-        .map(|dir| dir.join(&package_binary))
-        .find(|p| p.is_file())
-        .or_else(|| which::which("bombadil").ok())
-        .context("no Bombadil found: install @antithesishq/bombadil, set REALIN_BOMBADIL or pass --bombadil")
+    if let Some(found) = find_in_project(&std::env::current_dir()?, &package_binary) {
+        check_owned_and_private(&found)?;
+        return Ok(found);
+    }
+    which::which("bombadil").context(
+        "no Bombadil found: install @antithesishq/bombadil, set REALIN_BOMBADIL or pass --bombadil",
+    )
+}
+
+/// Look for `relative` in `start` and its parents, up to and including the first folder
+/// with a `package.json` (the project root), so a folder above the project, which may be
+/// writable by others, is never searched.
+#[must_use]
+pub fn find_in_project(start: &Path, relative: &Path) -> Option<PathBuf> {
+    for dir in start.ancestors() {
+        let candidate = dir.join(relative);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if dir.join("package.json").is_file() {
+            return None;
+        }
+    }
+    None
+}
+
+/// Refuse to run a file that another user owns or could have replaced.
+///
+/// # Errors
+///
+/// The file (after symlinks) is not owned by the current user, is writable by group or
+/// others, or cannot be read.
+pub fn check_owned_and_private(path: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta =
+        std::fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
+    if meta.uid() != rustix::process::getuid().as_raw() {
+        bail!(
+            "{} is owned by another user; refusing to run it (set REALIN_BOMBADIL to override)",
+            path.display()
+        );
+    }
+    if meta.mode() & 0o022 != 0 {
+        bail!(
+            "{} is writable by group or others; refusing to run it (set REALIN_BOMBADIL to override)",
+            path.display()
+        );
+    }
+    Ok(())
 }
 
 fn bombadil_arch() -> &'static str {
@@ -124,7 +168,11 @@ pub async fn run(opts: &RunOptions) -> Result<RunOutcome> {
         .with_context(|| format!("cannot create run folder {}", opts.run_dir.display()))?;
     let started = Instant::now();
 
-    let mut xvfb = Xvfb::start(opts.width, opts.height).await?;
+    // Without an auth file Xvfb lets every local user read the screen and inject input.
+    let cookie = XCookie::generate()?;
+    let authority = opts.run_dir.join("xauthority");
+    cookie.write_authority(&authority)?;
+    let mut xvfb = Xvfb::start(opts.width, opts.height, &authority).await?;
     let result = async {
         let pages = match &opts.serve {
             Some(dir) => Some(serve_pages(dir, &opts.run_dir.join("page-events.jsonl")).await?),
@@ -132,7 +180,7 @@ pub async fn run(opts: &RunOptions) -> Result<RunOutcome> {
         };
         let url = resolve_url(&opts.url, pages.as_ref().map(|p| p.addr))?;
         let chrome_port = free_port()?;
-        let mut chrome = Chrome::start(opts, &xvfb.display, chrome_port).await?;
+        let mut chrome = Chrome::start(opts, &xvfb.display, &authority, chrome_port).await?;
         let proxy_result = async {
             let proxy = proxy::start(
                 ProxyConfig {
@@ -140,6 +188,7 @@ pub async fn run(opts: &RunOptions) -> Result<RunOutcome> {
                     mode: opts.input,
                     display: Some(xvfb.display.clone()),
                     event_log: Some(opts.run_dir.join("input.jsonl")),
+                    cookie: Some(cookie.clone()),
                 },
                 TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?,
             )?;
@@ -256,11 +305,12 @@ struct Xvfb {
 }
 
 impl Xvfb {
-    async fn start(width: u16, height: u16) -> Result<Self> {
+    async fn start(width: u16, height: u16, authority: &Path) -> Result<Self> {
         let mut child = Command::new("Xvfb")
             .args(["-displayfd", "1", "-screen", "0"])
             .arg(format!("{width}x{height}x24"))
-            .args(["-nolisten", "tcp", "+extension", "XTEST"])
+            .args(["-nolisten", "tcp", "+extension", "XTEST", "-auth"])
+            .arg(authority)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .process_group(0)
@@ -298,7 +348,7 @@ struct Chrome {
 }
 
 impl Chrome {
-    async fn start(opts: &RunOptions, display: &str, port: u16) -> Result<Self> {
+    async fn start(opts: &RunOptions, display: &str, authority: &Path, port: u16) -> Result<Self> {
         let profile = opts.run_dir.join("profile");
         let log = std::fs::File::create(opts.run_dir.join("chrome.log"))?;
         let child = Command::new(&opts.chrome)
@@ -317,6 +367,7 @@ impl Chrome {
             .arg(format!("--window-size={},{}", opts.width, opts.height))
             .arg("about:blank")
             .env("DISPLAY", display)
+            .env("XAUTHORITY", authority)
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("XDG_SESSION_TYPE")
             .stdout(Stdio::null())
@@ -466,6 +517,31 @@ mod tests {
         std::fs::write(dir.path().join("input.jsonl"), "{}\n").unwrap();
         let err = check_run_dir_unused(dir.path()).unwrap_err().to_string();
         assert!(err.contains("already holds a run"), "{err}");
+    }
+
+    #[test]
+    fn project_search_stops_at_the_project_root() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let outer = tempfile::tempdir().unwrap();
+        let rel = Path::new("node_modules/bin/tool");
+        let project = outer.path().join("project");
+        let sub = project.join("src");
+        std::fs::create_dir_all(&sub).unwrap();
+        // A copy above the project root is never found.
+        std::fs::create_dir_all(outer.path().join("node_modules/bin")).unwrap();
+        std::fs::write(outer.path().join(rel), "").unwrap();
+        std::fs::write(project.join("package.json"), "{}").unwrap();
+        assert_eq!(find_in_project(&sub, rel), None);
+        // The project's own copy is, from any folder inside it.
+        std::fs::create_dir_all(project.join("node_modules/bin")).unwrap();
+        std::fs::write(project.join(rel), "").unwrap();
+        let found = find_in_project(&sub, rel).unwrap();
+        assert_eq!(found, project.join(rel));
+        std::fs::set_permissions(&found, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(check_owned_and_private(&found).is_ok());
+        std::fs::set_permissions(&found, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let err = check_owned_and_private(&found).unwrap_err().to_string();
+        assert!(err.contains("writable by group or others"), "{err}");
     }
 
     #[test]

@@ -131,6 +131,7 @@ fn main() -> ExitCode {
             tracing_subscriber::EnvFilter::try_new(&cli.log).unwrap_or_else(|_| "info".into()),
         )
         .with_writer(std::io::stderr)
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .init();
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(rt) => rt,
@@ -249,6 +250,7 @@ async fn run_proxy(args: ProxyArgs) -> Result<ExitCode> {
             mode: args.input,
             display: args.display,
             event_log: args.event_log,
+            cookie: None,
         },
         listener,
     )?;

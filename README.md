@@ -24,6 +24,8 @@ bombadil browser test-external ──CDP──> realin proxy ──CDP──> he
 - A press with `clickCount: n` is made as n presses (`crates/realin/src/translate.rs`), so the X server and Chrome count clicks themselves.
 - In `cdp` mode the proxy forwards mouse events too, so both modes run the same display, browser, proxy and spec and differ only in the input route.
 - The proxy listens on loopback only and refuses a non-local `Host` or any `Origin` header, the checks Chrome's own debugging port makes and a proxy would otherwise bypass.
+- Each run's Xvfb takes a random `MIT-MAGIC-COOKIE-1` from an owner-only `xauthority` file in the run folder, so other local users cannot read its screen or inject input; Chrome and the XTest pointer present the cookie.
+- Bombadil's binary is looked up only in the current project's `node_modules` (the search stops at the first folder with a `package.json`), and refused when another user owns it or it is writable by group or others.
 
 ## The finding: CDP clicks never count
 
@@ -79,7 +81,7 @@ just run rows.html examples/specs/rows.ts x11 2m --exit-on-violation
 just report                 # summarise every run folder
 ```
 
-Cargo's target folder, the npm package store and run folders go under `$REALIN_ARTIFACTS` (default `.artifacts/`) and `$CARGO_TARGET_DIR`; set both in `.env` to put them on another disk. Each run folder holds `bombadil.log`, the Bombadil `trace.bin`, `input.jsonl` (every CDP mouse event Bombadil sent, with the screen point and how long the page took to see it in `x11` mode), `page-events.jsonl` (what pages posted to `/__realin/log`), `chrome.log` and `run.json` (the outcome and summary). `realin` refuses a run folder that already holds a run, since the event logs are appended to.
+Cargo's target folder, the npm package store and run folders go under `$REALIN_ARTIFACTS` (default `.artifacts/`) and `$CARGO_TARGET_DIR`; set both in `.env` to put them on another disk. Each run folder holds `bombadil.log`, the Bombadil `trace.bin`, `input.jsonl` (every CDP mouse event Bombadil sent, with the screen point and how long the page took to see it in `x11` mode), `page-events.jsonl` (what pages posted to `/__realin/log`), `chrome.log`, `xauthority` (the display's cookie) and `run.json` (the outcome and summary). `realin` refuses a run folder that already holds a run, since the event logs are appended to.
 
 ## Development
 
