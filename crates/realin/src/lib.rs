@@ -10,5 +10,7 @@ pub mod harness;
 pub mod options;
 pub mod proxy;
 pub mod report;
+#[cfg(test)]
+mod stepped_clock;
 pub mod translate;
 pub mod xinput;

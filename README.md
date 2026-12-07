@@ -70,7 +70,7 @@ noUncaughtExceptions was violated:
 
 ## Running it
 
-Needs Linux with `Xvfb` (with the XTEST extension), Google Chrome or Chromium, Rust 1.94+, Node (tested on 26), pnpm and `just`.
+Needs Linux with `Xvfb` (with the XTEST extension), Google Chrome or Chromium, Rust 1.94+, Node (tested on 26), pnpm and `just`. The Rust tests also need libfaketime.
 
 ```bash
 just setup                  # npm dependencies, including Bombadil
@@ -86,6 +86,7 @@ Cargo's target folder, the npm package store and run folders go under `$REALIN_A
 ## Development
 
 - Rust: rustfmt, clippy with `pedantic` and `-D warnings`, unit tests (`just check-rust`).
+- Clock steps: the timing tests also run under a stepping wall clock (`crates/realin/src/stepped_clock.rs`). The fixture runs the test again in a child process with [libfaketime](https://github.com/wolfcw/libfaketime) preloaded, and moves its wall clock an hour per 250 ms, once only back and once only ahead, leaving the monotonic clock alone. These tests need libfaketime installed (`pacman -S libfaketime`, `apt install libfaketime`; `REALIN_LIBFAKETIME` names another copy) and fail without it. Bombadil's binary is statically linked, so libfaketime cannot reach it; `just clock-step` steps the real system clock instead (needs sudo).
 - TypeScript: strict `tsconfig` (`noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noImplicitOverride`), ESLint with typescript-eslint's strict type-checked rules, sonarjs, unicorn and security, vitest (`just check-ts`, `just test-ts`). The example specs are type-checked against Bombadil's own types.
 - `just check` runs all of the above and is the pre-push gate (`scripts/checks.sh`).
 - `just test-e2e` runs the demo through both input routes in a browser (about 25 s) and checks that only X11 input fails, and that the fixed page meets triple clicks without failing.

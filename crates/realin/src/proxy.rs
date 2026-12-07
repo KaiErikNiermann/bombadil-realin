@@ -747,11 +747,18 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
         let took = started.elapsed();
         assert!(
-            took < CALL_TIMEOUT + Duration::from_secs(2),
+            took >= CALL_TIMEOUT && took < CALL_TIMEOUT + Duration::from_secs(2),
             "took {took:?}"
         );
         proxy.shutdown().await;
         holder.abort();
+    }
+
+    #[test]
+    fn the_call_timeout_holds_while_the_wall_clock_jumps() {
+        crate::stepped_clock::run_test(
+            "proxy::tests::a_silent_upstream_gives_bad_gateway_after_the_call_timeout",
+        );
     }
 
     #[test]

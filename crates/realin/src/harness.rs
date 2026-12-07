@@ -617,8 +617,18 @@ mod tests {
         let err = wait_http(&url, Duration::from_secs(1)).await.unwrap_err();
         assert!(err.to_string().contains("did not answer"), "{err}");
         let took = started.elapsed();
-        assert!(took < Duration::from_secs(3), "took {took:?}");
+        assert!(
+            took >= Duration::from_secs(1) && took < Duration::from_secs(3),
+            "took {took:?}"
+        );
         silent.abort();
+    }
+
+    #[test]
+    fn the_wait_deadline_holds_while_the_wall_clock_jumps() {
+        crate::stepped_clock::run_test(
+            "harness::tests::a_server_that_never_answers_ends_the_wait_at_its_deadline",
+        );
     }
 
     #[test]
