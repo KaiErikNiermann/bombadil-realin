@@ -1,6 +1,9 @@
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 set dotenv-load
 
+# The documentation site's recipes (docs-*).
+import 'docs/docs.just'
+
 # The repository on GitHub, named so gh never has to guess it.
 repo := "KaiErikNiermann/bombadil-realin"
 

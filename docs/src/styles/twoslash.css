@@ -1,0 +1,99 @@
+/* Twoslash's hover popups. index.css imports twoslash's own sheet into the
+   base layer before this file, so these rules win without weight. */
+@layer base {
+  /* Its variables, in the site's colours. */
+  :root {
+    --twoslash-popup-bg: var(--color-raised);
+    --twoslash-popup-color: var(--color-ink);
+    --twoslash-popup-shadow: var(--shadow-pop);
+    --twoslash-border-color: var(--color-edge);
+    --twoslash-underline-color: var(--color-ink-dim);
+    --twoslash-highlighted-border: var(--color-accent);
+    --twoslash-highlighted-bg: var(--color-accent-soft);
+    --twoslash-docs-color: var(--color-ink-dim);
+    --twoslash-docs-font: var(--font-body);
+    --twoslash-code-font: var(--font-mono);
+    --twoslash-error-color: var(--color-warn);
+    --twoslash-cursor-color: var(--color-accent);
+    --twoslash-matched-color: var(--color-accent);
+    --twoslash-unmatched-color: var(--color-ink-dim);
+  }
+
+  .twoslash-floating span {
+    /* stylelint-disable-next-line scale-unlimited/declaration-strict-value -- shiki's per-token variables are the colours here */
+    color: light-dark(var(--shiki-light), var(--shiki-dark));
+  }
+}
+
+/* The floating layer twoslash-hub's client draws the hovered token's popup
+   in (TwoslashPopups.svelte). Twoslash draws each popup inside its <pre>,
+   which scrolls sideways and so clips anything that leaves it. */
+@layer components {
+  .twoslash-floating {
+    position: fixed;
+    z-index: var(--z-popup);
+    max-inline-size: var(--popup-max);
+  }
+
+  .twoslash-floating[hidden] {
+    display: none;
+  }
+
+  /* Inside its <pre> a popup stays hidden; the floating copy shows. */
+  pre .twoslash-popup-container {
+    display: none;
+  }
+
+  /* A long doc comment scrolls inside the popup rather than running off
+     the bottom of the screen. Its lines wrap, so `auto` on both axes
+     scrolls it only vertically. */
+  .twoslash-floating .twoslash-popup-container {
+    position: static;
+    opacity: 1;
+    max-inline-size: 100%;
+    max-block-size: var(--popup-max-block);
+    overflow: auto;
+    transform: none;
+    pointer-events: auto;
+  }
+
+  /* Sizes are set, never relative: twoslash's own sheet draws the docs at
+     0.8em of the code, which came to 11px. The type reads like the code
+     blocks (mono, --text-sm); the docs like body text at the same size.
+     A signature wider than the viewport wraps, keeping its indentation,
+     rather than running off the screen on a phone. */
+  .twoslash-floating .twoslash-popup-code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+  }
+
+  .twoslash-floating .twoslash-popup-docs {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    font-family: var(--font-body);
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+  }
+
+  /* Code in a doc comment scrolls sideways in its own box, as on the
+     pages, instead of running out of the popup. A <pre> has no height
+     limit, so `auto` on both axes means sideways. Popup docs only ever
+     show in the floating layer. */
+  .twoslash-popup-docs pre {
+    overflow: auto;
+  }
+
+  .twoslash-floating code {
+    font-family: var(--font-mono);
+    font-size: var(--code-size);
+  }
+
+  /* The JSDoc tags: long lists the API page already shows. */
+  .twoslash-floating .twoslash-popup-docs-tags {
+    display: none;
+  }
+}

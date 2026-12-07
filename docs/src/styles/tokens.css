@@ -1,0 +1,121 @@
+/* The site's entire arbitrariness budget (PC-1). Every @theme entry is also
+   a Tailwind utility, so this file is the class vocabulary as well. The
+   default palette and type scale are cleared, so only these exist. */
+
+@theme {
+  --color-*: initial;
+  --text-*: initial;
+  --font-*: initial;
+
+  --font-ui: 'Inter Variable', inter, system-ui, -apple-system, sans-serif;
+  --font-body: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+
+  /* One accent, the palette's own purple; everything else is neutral. */
+  --color-accent: light-dark(oklch(52% 0.19 285deg), oklch(74% 0.13 285deg));
+  --color-accent-soft: color-mix(
+    in oklch,
+    var(--color-accent) 12%,
+    var(--color-surface)
+  );
+  --color-on-accent: light-dark(oklch(99% 0 0deg), oklch(18% 0.02 285deg));
+  --color-ink: light-dark(oklch(24% 0.015 275deg), oklch(92% 0.008 275deg));
+  --color-ink-dim: light-dark(oklch(46% 0.015 275deg), oklch(72% 0.01 275deg));
+  --color-surface: light-dark(
+    oklch(99.5% 0.002 275deg),
+    oklch(18% 0.01 275deg)
+  );
+  --color-raised: light-dark(oklch(97% 0.005 275deg), oklch(22% 0.012 275deg));
+  --color-edge: color-mix(in oklch, var(--color-ink) 13%, transparent);
+  --color-code-bg: light-dark(
+    oklch(97.5% 0.004 275deg),
+    oklch(15% 0.01 275deg)
+  );
+  --color-warn: light-dark(oklch(55% 0.13 70deg), oklch(80% 0.12 80deg));
+  --color-warn-soft: color-mix(in oklch, var(--color-warn) 12%, transparent);
+  --color-danger: light-dark(oklch(55% 0.19 25deg), oklch(72% 0.16 25deg));
+
+  /* Long-reading profile: 16px body, ratio ~1.25, six sizes. */
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.4;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.5;
+  --text-base: 1rem;
+  --text-base--line-height: 1.65;
+  --text-lg: 1.25rem;
+  --text-lg--line-height: 1.35;
+  --text-xl: 1.625rem;
+  --text-xl--line-height: 1.25;
+  --text-2xl: 2.125rem;
+  --text-2xl--line-height: 1.15;
+
+  --tracking-label: 0.06em;
+  --tracking-tight: -0.015em;
+
+  --spacing: 0.25rem;
+  --radius-sm: 0.25rem;
+  --radius-md: 0.5rem;
+
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --duration-fast: 120ms;
+}
+
+/* Values CSS reads that are not worth a utility of their own. */
+@layer theme {
+  :root {
+    color-scheme: light;
+
+    /* Named steps of Tailwind's spacing scale, for hand-written CSS. */
+    --space-1: calc(var(--spacing) * 1);
+    --space-1-5: calc(var(--spacing) * 1.5);
+    --space-2: calc(var(--spacing) * 2);
+    --space-3: calc(var(--spacing) * 3);
+    --space-4: calc(var(--spacing) * 4);
+    --space-6: calc(var(--spacing) * 6);
+    --space-8: calc(var(--spacing) * 8);
+    --space-10: calc(var(--spacing) * 10);
+    --code-pad-block: 0.1em;
+    --code-pad-inline: 0.35em;
+    --underline-offset: 0.2em;
+
+    --measure: 72ch;
+    --header-height: 3.5rem;
+    --sidebar-width: 15rem;
+    --toc-width: 13rem;
+
+    /* The compact nav drawer: wide enough for the longest page title, and
+       always leaving a strip of page to tap to close it. */
+    --drawer-width: min(18rem, 100vw - 3rem);
+    --shell-max: 84rem;
+    --card-min: 16rem;
+
+    --palette-width: min(36rem, 100vw - 2rem);
+    --palette-top: 12vh;
+    --palette-blur: 4px;
+    --palette-list: min(24rem, 55vh);
+    --icon-button: 1.75rem;
+    --icon-size: 0.875rem;
+    --hairline: 1px solid var(--color-edge);
+    --focus-ring: 2px solid var(--color-accent);
+    --code-size: 0.875em;
+
+    /* A shadow stays dark; on a dark page it does not read, so there the
+       border alone separates a popup (see the dark rule below). */
+    --shadow-pop: 0 0.75rem 2.5rem oklch(20% 0.02 275deg / 18%);
+
+    /* Stacking order, lowest first: the sticky header, then popups that
+       float over it. Dialogs use the top layer and need no z-index. */
+    --z-header: 10;
+    --z-popup: 15;
+    --popup-max: min(40rem, 100vi - 1rem);
+
+    /* A popup taller than this scrolls, so its end stays reachable on a
+       short screen. */
+    --popup-max-block: min(28rem, 100vb - 4rem);
+  }
+
+  :root[data-theme='dark'] {
+    color-scheme: dark;
+    --shadow-pop: none;
+  }
+}

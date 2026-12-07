@@ -1,0 +1,6 @@
+{
+  "tsconfig": "packages/bombadil-realin/tsconfig.json",
+  "entries": {
+    "packages/bombadil-realin/src/index.ts": "bombadil-realin"
+  }
+}

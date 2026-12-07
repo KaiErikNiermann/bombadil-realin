@@ -1,0 +1,243 @@
+@layer components {
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+
+  /* As many columns as fit at a readable width; no breakpoints. */
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(var(--card-min), 1fr));
+    gap: var(--space-3);
+  }
+
+  /* Rendered Markdown and generated reference text. Spacing is the
+     container's: a heading opens more room above it than a paragraph. */
+  .prose {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    max-inline-size: var(--measure);
+  }
+
+  .prose h1 {
+    font-size: var(--text-2xl);
+    line-height: var(--text-2xl--line-height);
+  }
+
+  .prose h2 {
+    padding-block-start: var(--space-6);
+    font-size: var(--text-xl);
+    line-height: var(--text-xl--line-height);
+  }
+
+  .prose h3 {
+    padding-block-start: var(--space-3);
+    font-size: var(--text-lg);
+    line-height: var(--text-lg--line-height);
+  }
+
+  .prose :where(ul, ol) {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1-5);
+    padding-inline-start: var(--space-6);
+  }
+
+  /* Tailwind's reset removes list markers; prose lists want them back. */
+  .prose ul {
+    list-style: disc;
+  }
+
+  .prose ol {
+    list-style: decimal;
+  }
+
+  .prose :where(code, kbd) {
+    padding-block: var(--code-pad-block);
+    padding-inline: var(--code-pad-inline);
+    border-radius: var(--radius-sm);
+    background: var(--color-raised);
+    font-size: var(--code-size);
+  }
+
+  .prose kbd {
+    border: var(--hairline);
+  }
+
+  .prose blockquote {
+    padding-block: var(--space-3);
+    padding-inline: var(--space-4);
+    border-radius: var(--radius-md);
+    background: var(--color-accent-soft);
+  }
+
+  /* Wraps each Markdown table (vite.config.ts): a wide one scrolls here. It
+     never overflows vertically, so `auto` on both axes means sideways. */
+  .prose .table-scroll {
+    max-inline-size: 100%;
+    overflow: auto;
+  }
+
+  .prose table {
+    border-collapse: collapse;
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+  }
+
+  .prose :where(th, td) {
+    padding-block: var(--space-1-5);
+    padding-inline: var(--space-3);
+    border-block-end: var(--hairline);
+    text-align: start;
+    vertical-align: top;
+  }
+
+  .prose th {
+    font-family: var(--font-ui);
+    font-weight: 600;
+  }
+
+  /* Code blocks, in prose and wherever else a highlighted block is shown. */
+  .shiki {
+    overflow: auto;
+    padding-block: var(--space-3);
+    padding-inline: var(--space-4);
+    border: var(--hairline);
+    border-radius: var(--radius-md);
+    background: var(--color-code-bg);
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+    tab-size: 2;
+  }
+
+  /* A highlighted block with its copy button in the corner. */
+  .code-block {
+    position: relative;
+  }
+
+  .code-copy {
+    position: absolute;
+    inset-block-start: var(--space-2);
+    inset-inline-end: var(--space-2);
+    display: grid;
+    place-items: center;
+    inline-size: var(--icon-button);
+    block-size: var(--icon-button);
+    border: var(--hairline);
+    border-radius: var(--radius-sm);
+    background: var(--color-raised);
+    color: var(--color-ink-dim);
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity var(--duration-fast) var(--ease-out);
+  }
+
+  .code-copy:hover {
+    color: var(--color-ink);
+  }
+
+  .code-copy:focus-visible,
+  .code-copy[data-state] {
+    opacity: 1;
+  }
+
+  .code-block:hover .code-copy {
+    opacity: 1;
+  }
+
+  .code-copy svg {
+    inline-size: var(--icon-size);
+    block-size: var(--icon-size);
+  }
+
+  /* One glyph per state: idle, done (a check), failed (a cross). */
+  .code-copy [data-glyph]:not([data-glyph='idle']),
+  .code-copy[data-state] [data-glyph='idle'] {
+    display: none;
+  }
+
+  .code-copy[data-state='done'] [data-glyph='done'],
+  .code-copy[data-state='failed'] [data-glyph='failed'] {
+    display: block;
+  }
+
+  .code-copy[data-state='failed'] {
+    color: var(--color-danger);
+  }
+
+  /* Undo the inline-code chip inside a block; comes after .prose code. */
+  .shiki code {
+    padding: 0;
+    background: none;
+    font-size: inherit;
+  }
+}
+
+/* The page: nav rail, article, on-this-page rail. The rails appear as the
+   space for them does, measured on the page container, not the viewport. */
+@layer components {
+  .shell {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-10);
+    max-inline-size: var(--shell-max);
+    margin-inline: auto;
+    padding-inline: var(--space-4);
+  }
+
+  .shell-rail {
+    position: sticky;
+    inset-block-start: var(--header-height);
+    display: none;
+    align-self: start;
+    max-block-size: calc(100vb - var(--header-height));
+    overflow: auto;
+    padding-block: var(--space-8);
+  }
+
+  @container (inline-size >= 48rem) {
+    .shell {
+      grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+    }
+
+    .shell-rail[data-rail='nav'] {
+      display: block;
+    }
+  }
+
+  @container (inline-size >= 72rem) {
+    .shell {
+      grid-template-columns: var(--sidebar-width) minmax(0, 1fr) var(
+          --toc-width
+        );
+    }
+
+    .shell-rail[data-rail='toc'] {
+      display: block;
+    }
+  }
+}
+
+@layer components {
+  /* The search dialog: in the top layer, so nothing on the page paints
+     over it. */
+  .palette {
+    inline-size: var(--palette-width);
+    margin-block: var(--palette-top) auto;
+    margin-inline: auto;
+    padding: 0;
+    overflow: hidden;
+    border: var(--hairline);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+    color: var(--color-ink);
+    box-shadow: var(--shadow-pop);
+  }
+
+  .palette::backdrop {
+    background: color-mix(in oklch, var(--color-surface) 60%, transparent);
+    backdrop-filter: blur(var(--palette-blur));
+  }
+}

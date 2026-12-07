@@ -10,3 +10,6 @@ dist/
 packages/*/binaries/
 /backlog/
 /CLAUDE.md
+
+# The docs template answers name the template by its local path.
+.copier-answers.docs.yml

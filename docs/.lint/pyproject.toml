@@ -1,0 +1,18 @@
+[project]
+name = "docs-lint"
+version = "0.1.0"
+description = "semgrep for the docs site's lint (pnpm run lint:semgrep)"
+requires-python = ">=3.12"
+dependencies = []
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.poetry]
+package-mode = false
+
+[dependency-groups]
+dev = [
+    "semgrep (>=1.188.0,<2.0.0)"
+]

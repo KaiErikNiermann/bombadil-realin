@@ -1,0 +1,10 @@
+{
+  "name": "bombadil-realin",
+  "package": "bombadil-realin",
+  "description": "Run Bombadil browser tests with real X11 or Wayland input instead of Chrome DevTools Protocol input.",
+  "install": "pnpm add -D bombadil-realin @antithesishq/bombadil",
+  "repository": "https://github.com/KaiErikNiermann/bombadil-realin",
+  "branch": "main",
+  "url": "https://kaierikniermann.github.io/bombadil-realin/",
+  "devPort": 5176
+}
