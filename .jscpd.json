@@ -1,0 +1,9 @@
+{
+  "path": ["crates", "packages", "examples"],
+  "ignore": ["**/node_modules/**", "**/dist/**", "**/binaries/**", "**/*.json"],
+  "format": ["rust", "typescript", "javascript", "markup"],
+  "minTokens": 50,
+  "threshold": 0,
+  "reporters": ["console"],
+  "gitignore": true
+}

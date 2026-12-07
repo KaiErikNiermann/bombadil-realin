@@ -1,0 +1,27 @@
+# cargo-deny: advisories, licenses, duplicate or unwanted crates, and where crates come from.
+
+[graph]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+all-features = true
+
+[advisories]
+# Every RustSec advisory fails the check, unmaintained crates included, and an ignore whose
+# advisory no longer matches the lock file fails too, so ignores cannot go stale.
+unmaintained = "all"
+yanked = "deny"
+unused-ignored-advisory = "deny"
+ignore = []
+
+[licenses]
+confidence-threshold = 0.9
+# Unicode-3.0: the icu_* crates, unicode-ident and their helpers (through url); BSD-3-Clause:
+# matchit, axum's router.
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "BSD-3-Clause"]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

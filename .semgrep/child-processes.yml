@@ -1,0 +1,22 @@
+rules:
+  - id: realin-spawn-without-kill-on-drop
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      This child process outlives the harness if the run fails or is cancelled: a tokio Child
+      that is dropped keeps running unless kill_on_drop(true) is set, and Xvfb, Chrome or
+      Bombadil left behind hold a display, a port or a CPU. Set .kill_on_drop(true) before
+      .spawn() (and .process_group(0) when the process starts children of its own).
+    metadata:
+      rcp-origin: realin harness convention (Xvfb, Chrome and Bombadil spawn sites, 2026-12-07)
+    patterns:
+      - pattern: $RECV.spawn()
+      - metavariable-regex:
+          metavariable: $RECV
+          regex: ^(?![\s\S]*\.kill_on_drop\(true\))
+      - pattern-not-inside: |
+          $CMD.kill_on_drop(true);
+          ...
+      - pattern-not-inside: |
+          #[cfg(test)]
+          mod $M { ... }

@@ -36,11 +36,12 @@ build-rust:
 fmt-rust:
     cargo fmt --all
 
-# Format check, clippy (pedantic, warnings are errors) and unit tests
+# Format check, clippy (pedantic, warnings are errors), unit tests and cargo-deny
 check-rust:
     cargo fmt --all --check
     cargo clippy --all-targets -- -D warnings
     cargo test
+    cargo deny check
 
 # --- TypeScript ---
 
@@ -62,13 +63,33 @@ test-ts: build-rust
 test-e2e: build-rust
     REALIN_E2E=1 pnpm exec vitest run demo
 
+# --- Whole repository ---
+
+# The project's semgrep rules: their planted cases, then a scan that fails on any finding
+check-semgrep:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export EIO_BACKEND=posix
+    # Each rule with its test file (same name, another extension), named one by one:
+    # `semgrep --test .semgrep` skips a dot-folder and passes without testing anything.
+    for rule in .semgrep/*.yml; do
+        for cases in "${rule%.yml}".*; do
+            [[ "$cases" == "$rule" ]] || semgrep --metrics=off --test --config "$rule" "$cases"
+        done
+    done
+    semgrep --metrics=off --config .semgrep --error --quiet crates packages examples
+
+# Copy-paste detection (jscpd, settings in .jscpd.json)
+check-dupes:
+    pnpm exec jscpd
+
 # --- Combined ---
 
 # Build the binary and the npm package
 build: build-rust build-ts
 
-# The pre-push gate: Rust and TypeScript checks and the tests that need no browser
-check: check-rust check-ts test-ts
+# The pre-push gate: Rust and TypeScript checks, tests that need no browser, rules, copies
+check: check-rust check-ts test-ts check-semgrep check-dupes
 
 # --- Runs ---
 
