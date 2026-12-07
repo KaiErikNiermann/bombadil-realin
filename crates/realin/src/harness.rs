@@ -403,7 +403,12 @@ impl Chrome {
                 name: "Chrome",
             },
         };
-        if let Err(err) = wait_http(&format!("http://127.0.0.1:{port}/json/version")).await {
+        if let Err(err) = wait_http(
+            &format!("http://127.0.0.1:{port}/json/version"),
+            Duration::from_secs(20),
+        )
+        .await
+        {
             chrome.stop().await;
             return Err(err);
         }
@@ -415,17 +420,22 @@ impl Chrome {
     }
 }
 
-async fn wait_http(url: &str) -> Result<()> {
+async fn wait_http(url: &str, within: Duration) -> Result<()> {
     let client = reqwest::Client::new();
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + within;
     loop {
-        if let Ok(resp) = client.get(url).send().await
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            bail!("{url} did not answer within {} s", within.as_secs());
+        }
+        // Each attempt is bounded by what is left: a port that accepts a connection and never
+        // answers would otherwise hold one attempt past the deadline.
+        let attempt =
+            tokio::time::timeout(left.min(Duration::from_secs(2)), client.get(url).send());
+        if let Ok(Ok(resp)) = attempt.await
             && resp.status().is_success()
         {
             return Ok(());
-        }
-        if Instant::now() > deadline {
-            bail!("{url} did not answer within 20 s");
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -590,6 +600,25 @@ mod tests {
             .to_string();
         assert!(err.contains("owned by another user"), "{err}");
         mode(&top, 0o700).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_server_that_never_answers_ends_the_wait_at_its_deadline() {
+        // Accepts every connection and keeps it open without a reply.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let url = format!("http://{}/json/version", listener.local_addr().unwrap());
+        let silent = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+            }
+        });
+        let started = Instant::now();
+        let err = wait_http(&url, Duration::from_secs(1)).await.unwrap_err();
+        assert!(err.to_string().contains("did not answer"), "{err}");
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(3), "took {took:?}");
+        silent.abort();
     }
 
     #[test]
