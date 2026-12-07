@@ -20,7 +20,7 @@ use x11rb::reexports::x11rb_protocol::parse_display::parse_display;
 use x11rb::rust_connection::{DefaultStream, RustConnection};
 
 use crate::keys::Keymap;
-use crate::translate::{ScreenPoint, Step};
+use crate::translate::{Bounds, ScreenPoint, Step};
 
 /// Something that carries out pointer and key steps.
 pub trait Pointer: Send {
@@ -44,6 +44,11 @@ pub trait Pointer: Send {
     fn keymap(&self) -> &Keymap {
         &self.state().keymap
     }
+
+    /// The screen area the pointer can reach, if the window system said.
+    fn bounds(&self) -> Option<Bounds> {
+        self.state().bounds
+    }
 }
 
 /// What every [`Pointer`] keeps besides its connection.
@@ -52,6 +57,8 @@ pub struct PointerState {
     /// Set by each move step.
     pub position: Option<ScreenPoint>,
     pub keymap: Keymap,
+    /// The screen area the pointer can reach: the X screen, or the EIS device's regions.
+    pub bounds: Option<Bounds>,
 }
 
 const MIT_MAGIC_COOKIE: &[u8] = b"MIT-MAGIC-COOKIE-1";
@@ -141,7 +148,14 @@ impl XTestPointer {
         {
             bail!("X display {display} has no XTEST extension");
         }
-        let root = conn.setup().roots[screen].root;
+        let root_screen = &conn.setup().roots[screen];
+        let root = root_screen.root;
+        let bounds = Bounds {
+            x: 0,
+            y: 0,
+            width: i32::from(root_screen.width_in_pixels),
+            height: i32::from(root_screen.height_in_pixels),
+        };
         let (min, max) = (conn.setup().min_keycode, conn.setup().max_keycode);
         let mapping = conn
             .get_keyboard_mapping(min, max.saturating_sub(min).saturating_add(1))?
@@ -153,6 +167,7 @@ impl XTestPointer {
             state: PointerState {
                 position: None,
                 keymap,
+                bounds: Some(bounds),
             },
         })
     }

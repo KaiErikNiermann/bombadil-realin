@@ -61,6 +61,28 @@ pub struct MouseEventParams {
 /// A screen position in pixels.
 pub type ScreenPoint = (i32, i32);
 
+/// The screen area a pointer can reach, in pixels: `x..x + width` by `y..y + height`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Bounds {
+    /// The point inside the bounds nearest to `point`: where a real pointer pushed towards
+    /// `point` stops.
+    #[must_use]
+    pub fn clamp(self, (x, y): ScreenPoint) -> ScreenPoint {
+        let last = |start: i32, len: i32| start.saturating_add(len.max(1) - 1);
+        (
+            x.clamp(self.x, last(self.x, self.width)),
+            y.clamp(self.y, last(self.y, self.height)),
+        )
+    }
+}
+
 /// One input operation; each makes the page receive exactly one DOM mouse or key event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -105,6 +127,9 @@ pub enum Translation {
     Inject {
         screen: ScreenPoint,
         steps: Vec<Step>,
+        /// The point asked for, when it lay off the screen and `screen` is the nearest point
+        /// on it. X11 clamps such a move to the screen itself, and EIS drops it.
+        clamped: Option<ScreenPoint>,
     },
 }
 
@@ -122,20 +147,32 @@ pub enum TranslateError {
 /// The largest click count translated into presses.
 pub const MAX_CLICK_COUNT: u32 = 8;
 
-/// Translate one CDP mouse event, given where the pointer is and where the viewport sits.
+/// Translate one CDP mouse event, given where the pointer is, where the viewport sits and, if
+/// known, the screen area the pointer can reach. A point outside that area is moved to the
+/// nearest point inside it, as a real pointer pushed past the edge stops there.
 ///
 /// # Errors
 ///
-/// A point off the screen, a button X11 has no number for, or an absurd click count.
+/// A point off the screen (with no bounds known), a button X11 has no number for, or an absurd
+/// click count.
 pub fn translate(
     params: &MouseEventParams,
     pointer: Option<ScreenPoint>,
     viewport_offset: (f64, f64),
+    bounds: Option<Bounds>,
 ) -> Result<Translation, TranslateError> {
     if params.kind == MouseEventType::MouseWheel {
         return Ok(Translation::Forward);
     }
-    let screen = to_screen(params.x + viewport_offset.0, params.y + viewport_offset.1)?;
+    let (x, y) = (params.x + viewport_offset.0, params.y + viewport_offset.1);
+    let (screen, clamped) = match bounds {
+        Some(bounds) if x.is_finite() && y.is_finite() => {
+            let asked = to_point(x, y);
+            let screen = bounds.clamp(asked);
+            (screen, (screen != asked).then_some(asked))
+        }
+        _ => (to_screen(x, y)?, None),
+    };
     let mut steps = Vec::new();
     if pointer != Some(screen) {
         steps.push(Step::Move(screen));
@@ -161,7 +198,18 @@ pub fn translate(
         MouseEventType::MouseReleased => steps.push(Step::Release(button()?)),
         MouseEventType::MouseMoved | MouseEventType::MouseWheel => {}
     }
-    Ok(Translation::Inject { screen, steps })
+    Ok(Translation::Inject {
+        screen,
+        steps,
+        clamped,
+    })
+}
+
+/// `(x, y)` rounded to whole pixels, saturating at the ends of `i32`.
+fn to_point(x: f64, y: f64) -> ScreenPoint {
+    // `as` saturates for finite values out of range, which is what is wanted here.
+    #[allow(clippy::cast_possible_truncation)]
+    (x.round() as i32, y.round() as i32)
 }
 
 fn to_screen(x: f64, y: f64) -> Result<ScreenPoint, TranslateError> {
@@ -202,6 +250,7 @@ mod tests {
             &params(MouseEventType::MousePressed, Some(1)),
             None,
             (0.0, 0.0),
+            None,
         );
         assert_eq!(steps(t.unwrap()), [Step::Move((120, 73)), Step::Press(1)]);
     }
@@ -212,6 +261,7 @@ mod tests {
             &params(MouseEventType::MousePressed, None),
             Some((120, 73)),
             (0.0, 0.0),
+            None,
         );
         assert_eq!(steps(t.unwrap()), [Step::Press(1)]);
     }
@@ -222,6 +272,7 @@ mod tests {
             &params(MouseEventType::MousePressed, Some(2)),
             Some((120, 73)),
             (0.0, 0.0),
+            None,
         );
         assert_eq!(
             steps(t.unwrap()),
@@ -235,6 +286,7 @@ mod tests {
             &params(MouseEventType::MouseReleased, Some(2)),
             Some((120, 73)),
             (0.0, 0.0),
+            None,
         );
         assert_eq!(steps(t.unwrap()), [Step::Release(1)]);
     }
@@ -245,19 +297,77 @@ mod tests {
             &params(MouseEventType::MouseMoved, None),
             None,
             (10.0, 20.0),
+            None,
         );
         assert_eq!(
             t.unwrap(),
             Translation::Inject {
                 screen: (130, 93),
-                steps: vec![Step::Move((130, 93))]
+                steps: vec![Step::Move((130, 93))],
+                clamped: None
+            }
+        );
+    }
+
+    const SCREEN: Bounds = Bounds {
+        x: 0,
+        y: 0,
+        width: 1024,
+        height: 768,
+    };
+
+    #[test]
+    fn a_point_past_the_edge_moves_to_the_edge() {
+        let mut p = params(MouseEventType::MouseMoved, None);
+        p.x = 1044.7;
+        p.y = -3.0;
+        assert_eq!(
+            translate(&p, Some((10, 10)), (0.0, 0.0), Some(SCREEN)).unwrap(),
+            Translation::Inject {
+                screen: (1023, 0),
+                steps: vec![Step::Move((1023, 0))],
+                clamped: Some((1045, -3)),
             }
         );
     }
 
     #[test]
+    fn a_pointer_already_at_the_edge_does_not_move_again() {
+        // Found by web-cards' Bombadil spec (2026-12-07): a drag aimed past the viewport moved
+        // the pointer nowhere on Wayland, and each such move waited 2 s for an event that never
+        // came. Pushed further past the edge, a real pointer stays where it is.
+        let mut p = params(MouseEventType::MouseMoved, None);
+        p.x = 1100.0;
+        assert_eq!(
+            steps(translate(&p, Some((1023, 73)), (0.0, 0.0), Some(SCREEN)).unwrap()),
+            []
+        );
+        p.kind = MouseEventType::MouseReleased;
+        assert_eq!(
+            steps(translate(&p, Some((1023, 73)), (0.0, 0.0), Some(SCREEN)).unwrap()),
+            [Step::Release(1)]
+        );
+    }
+
+    #[test]
+    fn a_point_on_the_screen_is_not_clamped() {
+        let t = translate(
+            &params(MouseEventType::MouseMoved, None),
+            None,
+            (0.0, 0.0),
+            Some(SCREEN),
+        );
+        assert!(matches!(t, Ok(Translation::Inject { clamped: None, .. })));
+    }
+
+    #[test]
     fn wheel_stays_on_cdp() {
-        let t = translate(&params(MouseEventType::MouseWheel, None), None, (0.0, 0.0));
+        let t = translate(
+            &params(MouseEventType::MouseWheel, None),
+            None,
+            (0.0, 0.0),
+            None,
+        );
         assert_eq!(t.unwrap(), Translation::Forward);
     }
 
@@ -266,18 +376,18 @@ mod tests {
         let mut p = params(MouseEventType::MousePressed, Some(1));
         p.x = -3.0;
         assert!(matches!(
-            translate(&p, None, (0.0, 0.0)),
+            translate(&p, None, (0.0, 0.0), None),
             Err(TranslateError::OffScreen(..))
         ));
         let mut p = params(MouseEventType::MousePressed, Some(1));
         p.button = MouseButton::None;
         assert_eq!(
-            translate(&p, None, (0.0, 0.0)),
+            translate(&p, None, (0.0, 0.0), None),
             Err(TranslateError::UnsupportedButton(MouseButton::None))
         );
         let p = params(MouseEventType::MousePressed, Some(9));
         assert_eq!(
-            translate(&p, None, (0.0, 0.0)),
+            translate(&p, None, (0.0, 0.0), None),
             Err(TranslateError::ClickCount(9))
         );
     }

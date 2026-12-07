@@ -864,22 +864,12 @@ impl Link {
         let delivered = match method {
             "Input.dispatchMouseEvent" => {
                 let params: MouseEventParams = serde_json::from_value(raw_params)?;
-                match translate(&params, pointer.pointer.position(), offset) {
-                    Ok(Translation::Inject { screen, steps }) => {
-                        event["screen"] = json!([screen.0, screen.1]);
-                        event["steps"] = json!(steps.len());
-                        self.inject(&mut pointer, session, &steps).await?
-                    }
-                    Ok(Translation::Forward) => {
-                        self.forward(value, event)?;
-                        return Ok(true);
-                    }
-                    Err(err) => {
-                        warn!(%err, "cannot inject; forwarding the event over CDP");
-                        event["error"] = json!(err.to_string());
-                        self.forward(value, event)?;
-                        return Ok(true);
-                    }
+                let carried = self
+                    .mouse_input(&mut pointer, session, offset, value, &params, &mut event)
+                    .await?;
+                match carried {
+                    Some(delivered) => delivered,
+                    None => return Ok(true),
                 }
             }
             "Input.dispatchKeyEvent" => {
@@ -944,6 +934,46 @@ impl Link {
             self.down_tx.send(answer.to_string())?;
         }
         Ok(delivered)
+    }
+
+    /// Carry out one mouse event, noting in `event` where it went. Returns whether the page saw
+    /// it, or `None` when it went on over CDP instead (logged already).
+    async fn mouse_input(
+        &self,
+        pointer: &mut PacedPointer,
+        session: Option<&str>,
+        offset: (f64, f64),
+        value: &Value,
+        params: &MouseEventParams,
+        event: &mut Value,
+    ) -> Result<Option<bool>> {
+        let bounds = pointer.pointer.bounds();
+        match translate(params, pointer.pointer.position(), offset, bounds) {
+            Ok(Translation::Inject {
+                screen,
+                steps,
+                clamped,
+            }) => {
+                event["screen"] = json!([screen.0, screen.1]);
+                if let Some(asked) = clamped {
+                    // Off the screen: carried out at the nearest point on it, as a real pointer
+                    // pushed past the edge stops there.
+                    event["clamped"] = json!([asked.0, asked.1]);
+                }
+                event["steps"] = json!(steps.len());
+                Ok(Some(self.inject(pointer, session, &steps).await?))
+            }
+            Ok(Translation::Forward) => {
+                self.forward(value, std::mem::take(event))?;
+                Ok(None)
+            }
+            Err(err) => {
+                warn!(%err, "cannot inject; forwarding the event over CDP");
+                event["error"] = json!(err.to_string());
+                self.forward(value, std::mem::take(event))?;
+                Ok(None)
+            }
+        }
     }
 
     /// Log `event` and send `value` on to Chrome as it is.

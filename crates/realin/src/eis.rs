@@ -22,7 +22,7 @@ use tracing::debug;
 use xkbcommon::xkb;
 
 use crate::keys::{Keymap, Keysym};
-use crate::translate::Step;
+use crate::translate::{Bounds, Step};
 use crate::xinput::{Pointer, PointerState};
 
 /// `connectToEIS` capability bits (KWin `src/plugins/eis/eisbackend.cpp`).
@@ -116,6 +116,7 @@ impl EisPointer {
             state: PointerState {
                 position: None,
                 keymap: setup.keymap,
+                bounds: setup.bounds,
             },
             started: Instant::now(),
         })
@@ -194,6 +195,8 @@ struct Setup {
     absolute: Ready,
     keyboard: Option<Ready>,
     keymap: Keymap,
+    /// What the absolute pointer's regions cover; EIS drops motion outside every region.
+    bounds: Option<Bounds>,
 }
 
 /// Handshake, bind the seat, and wait for the absolute pointer (and the keyboard) to resume.
@@ -271,6 +274,7 @@ fn setup(context: ei::Context) -> Result<Setup> {
         context.read()?;
     }
     let absolute: reis::event::Device = absolute.context("no absolute pointer")?;
+    let bounds = region_bounds(absolute.regions());
     let keymap = match &keyboard {
         Some(device) => read_keymap(device)?,
         None => Keymap::default(),
@@ -280,7 +284,33 @@ fn setup(context: ei::Context) -> Result<Setup> {
         absolute: Ready::of(&absolute),
         keyboard: keyboard.as_ref().map(Ready::of),
         keymap,
+        bounds,
         context,
+    })
+}
+
+/// The smallest rectangle holding every region, or `None` without regions. With more than one
+/// region (several outputs) it can hold gaps that no region covers.
+fn region_bounds(regions: &[reis::event::Region]) -> Option<Bounds> {
+    let to_i32 = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
+    let (x0, y0, x1, y1) = regions
+        .iter()
+        .fold(None::<(i32, i32, i32, i32)>, |acc, r| {
+            let (x, y) = (to_i32(r.x), to_i32(r.y));
+            let (xe, ye) = (
+                x.saturating_add(to_i32(r.width)),
+                y.saturating_add(to_i32(r.height)),
+            );
+            Some(match acc {
+                None => (x, y, xe, ye),
+                Some((ax, ay, axe, aye)) => (ax.min(x), ay.min(y), axe.max(xe), aye.max(ye)),
+            })
+        })?;
+    Some(Bounds {
+        x: x0,
+        y: y0,
+        width: x1 - x0,
+        height: y1 - y0,
     })
 }
 
