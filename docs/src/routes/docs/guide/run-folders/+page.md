@@ -58,7 +58,7 @@ console.log(summary?.undelivered); // injected events the page did not see in ti
 | Field | Meaning |
 | --- | --- |
 | `input` | The route the proxy logged events for, or `null` if it logged none |
-| `actions` | Bombadil's actions by the verb its log prints (`Clicking`, `Double-clicking`, `Dragging`, ...) |
+| `actions` | Bombadil's actions by the verb its log prints (`Clicking`, `Double-clicking`, `Dragging`, ...); custom actions as `name()`. A custom action runs in the page, so its events are synthetic and do not pass through realin: a run whose actions are mostly custom tested little real input |
 | `violations` | Violation reports per property |
 | `clickDetails` | `click` events the page posted, by `event.detail` |
 | `dblclicks` | `dblclick` events the page posted |
