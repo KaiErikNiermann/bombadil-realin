@@ -65,6 +65,12 @@ pub struct RunOutcome {
     pub summary: RunSummary,
 }
 
+/// How long Chrome may take to open its debugging port.
+///
+/// Measured on GitHub's 4-vCPU Ubuntu runners, three cold Chromes started at once took 2.7 to
+/// 34.7 s (six runners); a 20 s limit failed the e2e test on one of them.
+const CHROME_START_LIMIT: Duration = Duration::from_secs(90);
+
 /// Find a Chrome or Chromium binary: `REALIN_CHROME`, then the usual names on `PATH`.
 ///
 /// # Errors
@@ -721,15 +727,20 @@ impl Chrome {
                 name: "Chrome",
             },
         };
+        let started = Instant::now();
         if let Err(err) = wait_http(
             &format!("http://127.0.0.1:{port}/json/version"),
-            Duration::from_secs(20),
+            CHROME_START_LIMIT,
         )
         .await
         {
             chrome.stop().await;
             return Err(err);
         }
+        info!(
+            ms = started.elapsed().as_millis(),
+            "Chrome opened its debugging port"
+        );
         Ok(chrome)
     }
 
