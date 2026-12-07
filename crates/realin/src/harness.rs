@@ -481,9 +481,9 @@ impl Desktop {
 
 /// A nested KWin on a virtual output, on a D-Bus session daemon of its own.
 ///
-/// KWin registers its global shortcuts on the session bus it starts on; on the desktop's own
+/// KWin registers its global shortcuts on the session bus it starts on; on the desktop session's
 /// bus, a nested KWin that exits marks the desktop's shortcuts inactive. Its own daemon also
-/// keeps its EIS interface away from other programs on the desktop's bus.
+/// keeps its EIS interface away from other programs on the desktop session's bus.
 struct NestedKwin {
     dbus: Group,
     kwin: Group,

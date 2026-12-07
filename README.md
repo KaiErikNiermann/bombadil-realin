@@ -63,7 +63,7 @@ Over CDP, `TypeText` reaches the page as `beforeinput` and `input` with the whol
 
 `--input wayland` runs the same test on a nested KWin instead of Xvfb: a `dbus-daemon` of its own, `kwin_wayland --virtual` on that bus, and Chrome with `--ozone-platform=wayland` inside it. The proxy asks KWin for an EIS (libei) connection through `org.kde.KWin.EIS.RemoteDesktop.connectToEIS` on that private bus (KWin 6.8.2 `src/plugins/eis/eisbackend.cpp`), binds an absolute pointer with buttons and a keyboard, and sends Bombadil's mouse and key events as that emulated device's events (`crates/realin/src/eis.rs`). KWin routes them like a physical device's, and Chrome receives them as `wl_pointer` and `wl_keyboard` events. Key presses are looked up in the xkb keymap KWin sends with the keyboard.
 
-The private bus matters twice over: a nested KWin on the desktop's own session bus registers its global shortcuts there and marks the desktop's shortcuts inactive when it exits, and its EIS interface would be open to every program on that bus.
+The private bus matters twice over: a nested KWin on the desktop session's own D-Bus registers its global shortcuts there and marks the session's shortcuts inactive when it exits, and its EIS interface would be open to every program on that bus.
 
 In one run per page on this route (Chrome 156, KWin 6.8.2):
 
@@ -73,7 +73,7 @@ In one run per page on this route (Chrome 156, KWin 6.8.2):
 | `rows.html` | 60 s | 886 Click, 298 DoubleClick | 1: 837, 2: 376, 3: 110 | 110 `noUncaughtExceptions`, one per triple click |
 | `keys.html` | 40 s | keys and text | 1300 `keydown` (120 Shift) | 0 undelivered, all trusted |
 
-uinput was not used: a uinput device is a kernel device, so the desktop's own compositor would pick it up and the injected input would move the real pointer. A nested KWin on a virtual output reads no input devices of its own.
+uinput was not used: a uinput device is a kernel device, so the compositor of the desktop session would pick it up and the injected input would move the real pointer. A nested KWin on a virtual output reads no input devices of its own.
 
 ## The demo: a bug only real input finds
 
