@@ -40,7 +40,7 @@ const EXIT_USAGE: u8 = 64;
 #[derive(Parser)]
 #[command(
     version,
-    about = "Run Bombadil tests with real X11 pointer input instead of CDP input"
+    about = "Run Bombadil tests with real X11 or Wayland input instead of CDP input"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -52,7 +52,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run a Bombadil test on headed Chrome in a private Xvfb display, through the proxy.
+    /// Run a Bombadil test on headed Chrome on a private display (Xvfb or a nested KWin), through the proxy.
     Run(RunArgs),
     /// Start only the proxy, in front of a Chrome you started, until interrupted.
     Proxy(ProxyArgs),

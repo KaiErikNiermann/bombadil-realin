@@ -1,7 +1,7 @@
 {
   "name": "bombadil-realin",
   "version": "0.1.0",
-  "description": "Run Bombadil tests with real X11 pointer input instead of Chrome DevTools Protocol input",
+  "description": "Run Bombadil browser tests with real X11 or Wayland input instead of Chrome DevTools Protocol input",
   "license": "MIT",
   "type": "module",
   "os": [
