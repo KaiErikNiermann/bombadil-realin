@@ -23,17 +23,25 @@ export const NAV: readonly NavSection[] = [
       {
         title: 'Introduction',
         path: '/',
-        summary: 'What the library is for, and where to go next.',
+        summary: 'What bombadil-realin is for, and where to go next.',
       },
       {
         title: 'Installation',
         path: '/docs/installation',
-        summary: 'Install the package and import it.',
+        summary:
+          'Requirements with versions, and how to install them and the package.',
       },
       {
         title: 'Quickstart',
         path: '/docs/quickstart',
-        summary: 'A first working example, from import to result.',
+        summary:
+          'Run a Bombadil specification with real input, from the command line or TypeScript.',
+      },
+      {
+        title: 'Compatibility',
+        path: '/docs/compatibility',
+        summary:
+          'Platforms, Bombadil, Chrome and compositor versions, and what does not work.',
       },
     ],
   },
@@ -41,15 +49,44 @@ export const NAV: readonly NavSection[] = [
     title: 'Guide',
     pages: [
       {
-        title: 'Writing pages',
-        path: '/docs/guide/writing-pages',
+        title: 'How it works',
+        path: '/docs/guide/how-it-works',
         summary:
-          'How a page of this site is written: Markdown, notes, code blocks and tables.',
+          'Why CDP input misses what real input does, and how the proxy carries events out.',
       },
       {
-        title: 'Contributing',
-        path: '/docs/guide/contributing',
-        summary: 'Run the site locally, and the checks it has to pass.',
+        title: 'Input routes',
+        path: '/docs/guide/input-routes',
+        summary: 'The x11, wayland and cdp routes, and what each one needs.',
+      },
+      {
+        title: 'Keys and text',
+        path: '/docs/guide/keys-and-text',
+        summary:
+          'How key presses and typed text are carried out, and what pages see.',
+      },
+      {
+        title: 'What real input finds',
+        path: '/docs/guide/findings',
+        summary:
+          "Click counting measured, Chrome's multi-click thresholds, and a bug only real input finds.",
+      },
+      {
+        title: 'Run folders and reports',
+        path: '/docs/guide/run-folders',
+        summary:
+          'What a run leaves behind, the page event sink, and summaries.',
+      },
+      {
+        title: 'The proxy alone',
+        path: '/docs/guide/proxy',
+        summary:
+          'Put the input proxy in front of a Chrome you started yourself.',
+      },
+      {
+        title: 'Limits',
+        path: '/docs/guide/limits',
+        summary: 'What real input through realin does not cover.',
       },
     ],
   },
@@ -57,9 +94,21 @@ export const NAV: readonly NavSection[] = [
     title: 'Reference',
     pages: [
       {
+        title: 'Command line',
+        path: '/docs/guide/command-line',
+        summary:
+          "The realin command's subcommands, options, environment and exit codes.",
+      },
+      {
         title: 'API reference',
         path: '/api',
         summary: 'Every export, generated from the TypeScript sources.',
+      },
+      {
+        title: 'Development',
+        path: '/docs/guide/contributing',
+        summary:
+          'The repository, its checks and tests, releases, and this site.',
       },
     ],
   },
