@@ -8,11 +8,13 @@ use anyhow::{Context, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-/// An action line of Bombadil 0.8.1's log: a built-in action's verb, as its `render.rs` prints
-/// it (both scroll directions count as `Scrolling`), or a custom action's `name(arguments)`.
+/// An action line of Bombadil 0.8.1's log: the time since the test started, as
+/// `bombadil-schema`'s `format_duration` writes it (`mm:ss.mmm`, with `hh:` in front from the
+/// first hour on), then a built-in action's verb, as its `render.rs` prints it (both scroll
+/// directions count as `Scrolling`), or a custom action's `name(arguments)`.
 static ACTION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"^\d\d:\d\d\.\d+ (?:(Going back|Going forward|Reloading page|Waiting|Double-clicking|",
+        r"^(?:\d\d:)?\d\d:\d\d\.\d+ (?:(Going back|Going forward|Reloading page|Waiting|Double-clicking|",
         r"Clicking|Typing|Pressing|Scrolling|Setting file input|Dragging|Setting viewport)",
         r"|([A-Za-z_$][\w$]*)\()",
     ))
@@ -217,6 +219,21 @@ mod tests {
         assert_eq!(s.click_details, BTreeMap::from([(1, 1), (3, 1)]));
         assert_eq!((s.dblclicks, s.undelivered, s.fell_back), (1, 1, 1));
         assert_eq!(s.input.as_deref(), Some("x11"));
+    }
+
+    #[test]
+    fn actions_after_the_first_hour_are_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("bombadil.log"),
+            "59:59.990 Clicking <li> (x: 1.0, y: 2.0)\n01:00:00.004 Typing \"a\"\n",
+        )
+        .unwrap();
+        let s = summarise(dir.path()).unwrap();
+        assert_eq!(
+            s.actions,
+            BTreeMap::from([("Clicking".into(), 1), ("Typing".into(), 1)])
+        );
     }
 
     #[test]
