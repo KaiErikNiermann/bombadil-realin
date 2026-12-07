@@ -96,6 +96,36 @@ const WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const CALIBRATION_POINT: ScreenPoint = (37, 41);
+/// Least time between two presses. The X server stamps events in whole milliseconds, and
+/// Chrome gives a press with the same timestamp as the one before that press's click count,
+/// wherever it lands (Chromium `ui/events/event.cc`, `MouseEvent::GetRepeatCount`), so two
+/// presses in one millisecond make no double click. 2 ms keeps them apart on a 1 ms clock.
+const MIN_PRESS_GAP: Duration = Duration::from_millis(2);
+
+/// Keeps presses at least [`MIN_PRESS_GAP`] apart.
+#[derive(Debug, Default)]
+struct PressPacer {
+    last: Option<Instant>,
+}
+
+impl PressPacer {
+    /// How long to wait at `now` before the next press.
+    fn wait_before(&self, now: Instant) -> Duration {
+        self.last.map_or(Duration::ZERO, |last| {
+            MIN_PRESS_GAP.saturating_sub(now - last)
+        })
+    }
+
+    fn pressed(&mut self, at: Instant) {
+        self.last = Some(at);
+    }
+}
+
+/// The pointer and the time of its last press.
+struct PacedPointer {
+    pointer: Box<dyn Pointer>,
+    pacer: PressPacer,
+}
 /// The proxy's own CDP command ids start here, far above any client's.
 const PRIVATE_ID_BASE: u64 = 2_000_000_000;
 
@@ -165,7 +195,12 @@ pub fn start_with_pointer(
     let addr = listener.local_addr()?;
     let shared = Arc::new(Shared {
         log: EventLog::open(config.event_log.as_ref())?,
-        pointer: pointer.map(Mutex::new),
+        pointer: pointer.map(|pointer| {
+            Mutex::new(PacedPointer {
+                pointer,
+                pacer: PressPacer::default(),
+            })
+        }),
         // Chrome's /json endpoints answer at once; a Chrome that accepts and never answers
         // must not hold Bombadil's request forever.
         http: reqwest::Client::builder().timeout(CALL_TIMEOUT).build()?,
@@ -201,7 +236,7 @@ pub fn start_with_pointer(
 
 struct Shared {
     config: ProxyConfig,
-    pointer: Option<Mutex<Box<dyn Pointer>>>,
+    pointer: Option<Mutex<PacedPointer>>,
     log: EventLog,
     http: reqwest::Client,
 }
@@ -516,7 +551,7 @@ impl Link {
         Ok(reply.get("result").cloned().unwrap_or(Value::Null))
     }
 
-    fn pointer(&self) -> Result<&Mutex<Box<dyn Pointer>>> {
+    fn pointer(&self) -> Result<&Mutex<PacedPointer>> {
         self.shared
             .pointer
             .as_ref()
@@ -603,13 +638,13 @@ impl Link {
     async fn calibrate(&self, session: Option<&str>) -> Result<(f64, f64)> {
         let mut pointer = self.pointer()?.lock().await;
         let (cx, cy) = CALIBRATION_POINT;
-        let target = if pointer.position() == Some(CALIBRATION_POINT) {
+        let target = if pointer.pointer.position() == Some(CALIBRATION_POINT) {
             (cx + 1, cy)
         } else {
             CALIBRATION_POINT
         };
         let before = self.seen(session).await?;
-        pointer.apply(Step::Move(target))?;
+        pointer.pointer.apply(Step::Move(target))?;
         let after = self
             .wait(session, before.clone(), DomEvent::MouseMove)
             .await?;
@@ -643,7 +678,7 @@ impl Link {
         }
         let offset = self.ensure_session(session).await?;
         let mut pointer = self.pointer()?.lock().await;
-        let (screen, steps) = match translate(&params, pointer.position(), offset) {
+        let (screen, steps) = match translate(&params, pointer.pointer.position(), offset) {
             Ok(Translation::Inject { screen, steps }) => (screen, steps),
             Ok(Translation::Forward) => {
                 self.shared.log.write(event);
@@ -663,7 +698,17 @@ impl Link {
         let mut delivered = true;
         let mut before = self.seen(session).await?;
         for step in &steps {
-            pointer.apply(*step)?;
+            let press = matches!(step, Step::Press(_));
+            if press {
+                let wait = pointer.pacer.wait_before(Instant::now());
+                if !wait.is_zero() {
+                    tokio::time::sleep(wait).await;
+                }
+            }
+            pointer.pointer.apply(*step)?;
+            if press {
+                pointer.pacer.pressed(Instant::now());
+            }
             let waited = self.wait(session, before, step.dom_event()).await?;
             delivered &= waited.delivered;
             before = waited.seen;
@@ -758,6 +803,24 @@ mod tests {
     fn the_call_timeout_holds_while_the_wall_clock_jumps() {
         crate::stepped_clock::run_test(
             "proxy::tests::a_silent_upstream_gives_bad_gateway_after_the_call_timeout",
+        );
+    }
+
+    #[test]
+    fn presses_wait_until_the_gap_since_the_last_one_has_passed() {
+        let mut pacer = PressPacer::default();
+        let t0 = Instant::now();
+        assert_eq!(pacer.wait_before(t0), Duration::ZERO);
+        pacer.pressed(t0);
+        assert_eq!(pacer.wait_before(t0), MIN_PRESS_GAP);
+        assert_eq!(
+            pacer.wait_before(t0 + Duration::from_micros(500)),
+            Duration::from_micros(1500)
+        );
+        assert_eq!(pacer.wait_before(t0 + MIN_PRESS_GAP), Duration::ZERO);
+        assert_eq!(
+            pacer.wait_before(t0 + Duration::from_secs(1)),
+            Duration::ZERO
         );
     }
 
