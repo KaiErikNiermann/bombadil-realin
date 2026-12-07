@@ -6,6 +6,7 @@
 //! - [`harness`]: Xvfb, headed Chrome, a page server and Bombadil for one run.
 //! - [`report`]: summaries of run folders.
 //! - [`events`]: a run's input events, each with the Bombadil action it belongs to.
+//! - [`view`]: a page for looking through a run, action by action.
 
 pub mod clicks;
 pub mod doctor;
@@ -20,4 +21,5 @@ pub mod report;
 #[cfg(test)]
 mod stepped_clock;
 pub mod translate;
+pub mod view;
 pub mod xinput;

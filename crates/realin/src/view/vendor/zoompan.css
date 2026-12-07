@@ -1,0 +1,78 @@
+/*
+ * Zoom and pan views (pairs with zoompan.ts). Plain CSS in a cascade layer; imports as-is into
+ * a Tailwind v4 entry sheet. Rebind the --zp-* inputs to the project's tokens in one place.
+ *
+ * The view is the scroll container; the stage is as wide as the image (`--zp-w`, set by
+ * zoompan.ts) and centred with margin: auto, which centres it while it is smaller than the view
+ * and lets every edge scroll into reach once it is larger (place-items: center would clip the
+ * top and left edges). With overscroll (the default) the margins are a view's size instead, so
+ * the image can be panned past its edges. Anything absolutely placed inside the stage scales
+ * with the image.
+ */
+@layer components {
+  .zp-view {
+    --zp-backdrop: transparent;
+    --zp-focus: Highlight;
+    --zp-focus-width: 2px;
+
+    display: grid;
+    background: var(--zp-backdrop);
+    min-block-size: 0;
+    min-inline-size: 0;
+    overflow: auto;
+
+    /* zoompan.ts pans one finger and pinches two itself. */
+    touch-action: none;
+  }
+
+  .zp-view:focus-visible {
+    outline: var(--zp-focus-width) solid var(--zp-focus);
+    outline-offset: calc(-1 * var(--zp-focus-width));
+  }
+
+  .zp-stage {
+    inline-size: max-content;
+    isolation: isolate;
+    margin: auto;
+    position: relative;
+  }
+
+  /* Overscroll (zoompan.ts sets the margins from the view's size): panning goes past the
+     image's edges; the margins replace the auto ones that centred the stage. */
+  .zp-view[data-overscroll] > .zp-stage {
+    margin: var(--zp-over-y, 0) var(--zp-over-x, 0);
+  }
+
+  /* Hidden until the first fit, so a large image never flashes at natural size. */
+  .zp-view:not([data-ready]) .zp-stage {
+    visibility: hidden;
+  }
+
+  .zp-image {
+    display: block;
+    block-size: auto;
+    inline-size: var(--zp-w, auto);
+    max-inline-size: none;
+  }
+
+  .zp-view[data-pixelated] .zp-image {
+    image-rendering: pixelated;
+  }
+
+  /* Overlays in the image's pixel space: <svg class="zp-overlay" viewBox="0 0 W H">. */
+  .zp-overlay {
+    block-size: 100%;
+    inline-size: 100%;
+    inset: 0;
+    overflow: visible;
+    position: absolute;
+  }
+
+  .zp-view[data-pan="ready"] {
+    cursor: grab;
+  }
+
+  .zp-view[data-pan="drag"] {
+    cursor: grabbing;
+  }
+}

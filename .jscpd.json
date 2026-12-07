@@ -1,6 +1,6 @@
 {
   "path": ["crates", "packages", "examples"],
-  "ignore": ["**/node_modules/**", "**/dist/**", "**/binaries/**", "**/*.json"],
+  "ignore": ["**/node_modules/**", "**/dist/**", "**/binaries/**", "**/view/vendor/**", "**/*.json"],
   "format": ["rust", "typescript", "javascript", "markup"],
   "minTokens": 50,
   "threshold": 0,

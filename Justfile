@@ -108,6 +108,10 @@ check-semgrep:
     done
     semgrep --metrics=off --config .semgrep --error --quiet crates packages examples
 
+# The stylesheets of `realin view`'s page, with the documentation site's stylelint rules
+check-view:
+    pnpm --dir docs exec stylelint ../crates/realin/src/view/tokens.css ../crates/realin/src/view/view.css
+
 # Copy-paste detection (jscpd, settings in .jscpd.json)
 check-dupes:
     pnpm exec jscpd
@@ -118,7 +122,7 @@ check-dupes:
 build: build-rust build-ts
 
 # The pre-push gate: Rust and TypeScript checks, tests that need no browser, rules, copies
-check: check-rust check-ts test-ts check-semgrep check-dupes
+check: check-rust check-ts test-ts check-semgrep check-view check-dupes
 
 # --- Runs ---
 

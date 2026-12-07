@@ -1,0 +1,487 @@
+/* The run view: an action list beside the selected action's screenshot, timeline and events.
+   Every value comes from tokens.css. */
+@layer tokens, base, layout, components;
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  body,
+  h1,
+  h2,
+  p,
+  ol,
+  ul {
+    margin: 0;
+  }
+
+  ol,
+  ul {
+    padding: 0;
+    list-style: none;
+  }
+
+  body {
+    background: var(--color-surface);
+    color: var(--color-ink);
+    font-family: var(--font-ui);
+    font-size: var(--text-body);
+    line-height: var(--leading-body);
+  }
+
+  button,
+  input {
+    font: inherit;
+    color: inherit;
+  }
+
+  :focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: var(--focus-offset);
+  }
+
+  [hidden] {
+    display: none;
+  }
+}
+
+@layer layout {
+  body {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    block-size: 100dvh;
+  }
+
+  .top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-2) var(--space-4);
+    border-block-end: var(--hairline);
+  }
+
+  .shell {
+    display: grid;
+    grid-template-columns: var(--list-width) minmax(0, 1fr);
+    min-block-size: 0;
+  }
+
+  .actions {
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr);
+    gap: var(--space-2);
+    padding-block: var(--space-2);
+    border-inline-end: var(--hairline);
+    min-block-size: 0;
+  }
+
+  .detail {
+    display: grid;
+    grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-4) var(--space-3);
+    min-block-size: 0;
+    min-inline-size: 0;
+  }
+
+  @media (width < 56rem) {
+    body {
+      block-size: auto;
+    }
+
+    .shell {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .actions {
+      grid-template-rows: auto auto var(--list-compact);
+      border-inline-end: none;
+      border-block-end: var(--hairline);
+    }
+
+    .viewer {
+      block-size: 70vh;
+    }
+  }
+}
+
+@layer components {
+  .page-title {
+    font-size: var(--text-page);
+    font-weight: 600;
+    line-height: var(--leading-tight);
+    overflow-wrap: anywhere;
+  }
+
+  .pane-title {
+    font-size: var(--text-title);
+    font-weight: 600;
+    line-height: var(--leading-tight);
+    overflow-wrap: anywhere;
+  }
+
+  .meta,
+  .list-count {
+    color: var(--color-ink-dim);
+    font-size: var(--text-small);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+
+  .list-count {
+    padding-inline: var(--space-3);
+  }
+
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    padding-inline: var(--space-3);
+  }
+
+  .field {
+    flex: 1 1 var(--field-min);
+    min-inline-size: 0;
+    block-size: var(--control-height);
+    padding-inline: var(--space-2);
+    border: var(--hairline);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+  }
+
+  .check {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1-5);
+    white-space: nowrap;
+  }
+
+  .check input {
+    margin: 0;
+  }
+
+  .action-list {
+    overflow: auto;
+  }
+
+  /* Scrolling to the list's end does not scroll the page; without it, it does. */
+  @supports (overscroll-behavior: contain) {
+    .action-list {
+      overscroll-behavior: contain;
+    }
+  }
+
+  .action-row {
+    display: grid;
+    grid-template-columns: var(--num-width) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--space-2);
+    min-block-size: var(--row-height);
+    padding-inline: var(--space-3);
+    cursor: pointer;
+  }
+
+  .action-row:hover {
+    background: var(--color-hover);
+  }
+
+  .action-row[aria-selected='true'] {
+    color: var(--color-accent);
+    font-weight: 600;
+  }
+
+  .action-row .index,
+  .num {
+    color: var(--color-ink-dim);
+    font-variant-numeric: tabular-nums;
+    text-align: end;
+  }
+
+  .action-row .label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .badges {
+    display: flex;
+    gap: var(--space-1);
+  }
+
+  .badge {
+    padding: var(--badge-pad-block) var(--badge-pad-inline);
+    border-radius: var(--radius-sm);
+    background: var(--color-raised);
+    color: var(--color-ink-dim);
+    font-size: var(--text-label);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    line-height: var(--leading-tight);
+    white-space: nowrap;
+  }
+
+  .badge.is-danger {
+    background: var(--color-danger-soft);
+    color: var(--color-danger);
+  }
+
+  .badge.is-warn {
+    background: var(--color-warn-soft);
+    color: var(--color-warn);
+  }
+
+  .action-head {
+    display: grid;
+    gap: var(--space-1);
+  }
+
+  .timeline {
+    display: block;
+    inline-size: 100%;
+    block-size: var(--timeline-height);
+    border: var(--hairline);
+    border-radius: var(--radius-sm);
+    background: var(--color-raised);
+    cursor: pointer;
+  }
+
+  .timeline .bar {
+    fill: var(--color-ink-dim);
+  }
+
+  .timeline .bar.is-lost {
+    fill: var(--color-danger);
+  }
+
+  .timeline .bar.is-violation {
+    fill: var(--color-warn);
+  }
+
+  .timeline .cursor {
+    fill: var(--color-accent);
+  }
+
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-4);
+  }
+
+  .segmented {
+    display: flex;
+    border: var(--hairline);
+    border-radius: var(--radius-sm);
+  }
+
+  .segment,
+  .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    block-size: var(--control-height);
+    padding-inline: var(--space-2);
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .button {
+    border: var(--hairline);
+  }
+
+  .segment:hover,
+  .button:hover {
+    background: var(--color-hover);
+  }
+
+  .segment[aria-checked='true'] {
+    background: var(--color-accent-soft);
+    color: var(--color-accent);
+  }
+
+  .segment:disabled {
+    color: var(--color-ink-dim);
+    cursor: not-allowed;
+  }
+
+  .zoom {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1-5);
+  }
+
+  .readout {
+    min-inline-size: var(--num-width);
+    color: var(--color-ink-dim);
+    font-variant-numeric: tabular-nums;
+    text-align: end;
+  }
+
+  .icon {
+    inline-size: var(--text-title);
+    block-size: var(--text-title);
+    flex: none;
+    fill: none;
+    stroke: var(--color-icon);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-3);
+    color: var(--color-ink-dim);
+    font-size: var(--text-small);
+  }
+
+  .legend li {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    white-space: nowrap;
+  }
+
+  .swatch {
+    inline-size: var(--text-small);
+    block-size: var(--text-small);
+    flex: none;
+    overflow: visible;
+  }
+
+  .viewer {
+    --zp-backdrop: var(--color-backdrop);
+    --zp-focus: var(--color-accent);
+
+    border: var(--hairline);
+    border-radius: var(--radius-sm);
+    min-block-size: 0;
+  }
+
+  .empty {
+    color: var(--color-ink-dim);
+  }
+
+  .table-box {
+    max-block-size: var(--table-max);
+    overflow: auto;
+    border: var(--hairline);
+    border-radius: var(--radius-sm);
+  }
+
+  .table-box .empty {
+    padding: var(--space-2) var(--space-3);
+  }
+
+  .events {
+    inline-size: 100%;
+    min-inline-size: var(--table-min);
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .events th {
+    position: sticky;
+    inset-block-start: 0;
+    padding: var(--space-1) var(--space-2);
+    background: var(--color-raised);
+    color: var(--color-ink-dim);
+    font-size: var(--text-label);
+    font-weight: 600;
+    letter-spacing: var(--tracking-label);
+    text-align: start;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .events th.num {
+    text-align: end;
+  }
+
+  .events td {
+    padding: var(--space-1) var(--space-2);
+    border-block-start: var(--hairline);
+    vertical-align: top;
+  }
+
+  .events td.code {
+    font-family: var(--font-mono);
+    font-size: var(--text-small);
+    overflow-wrap: anywhere;
+  }
+
+  .events tr.is-hot {
+    background: var(--color-hover);
+  }
+
+  .events .seen.is-lost {
+    color: var(--color-danger);
+    font-weight: 600;
+  }
+
+  /* Marks over the screenshot, drawn in the page's CSS pixels. */
+  .mark-path {
+    fill: none;
+    stroke: var(--color-mark);
+    stroke-width: var(--mark-stroke);
+    vector-effect: non-scaling-stroke;
+  }
+
+  .mark-halo {
+    fill: none;
+    stroke: var(--color-mark-halo);
+    stroke-width: var(--mark-halo);
+    vector-effect: non-scaling-stroke;
+  }
+
+  .mark-press,
+  .mark-move {
+    fill: var(--color-mark);
+    stroke: var(--color-mark-halo);
+    stroke-width: var(--mark-stroke);
+    vector-effect: non-scaling-stroke;
+  }
+
+  .mark-release {
+    fill: none;
+    stroke: var(--color-mark);
+    stroke-width: var(--mark-stroke);
+    vector-effect: non-scaling-stroke;
+  }
+
+  .mark-aim {
+    fill: none;
+    stroke: var(--color-aim);
+    stroke-width: var(--mark-stroke);
+    vector-effect: non-scaling-stroke;
+  }
+
+  .mark-press.is-lost,
+  .mark-move.is-lost {
+    fill: var(--color-danger);
+  }
+
+  .mark-release.is-lost {
+    stroke: var(--color-danger);
+  }
+
+  .is-hot {
+    stroke-width: var(--mark-halo);
+  }
+
+  /* The display rules above would otherwise draw these while the script hides them. */
+  .action-row[hidden],
+  .viewer[hidden] {
+    display: none;
+  }
+}

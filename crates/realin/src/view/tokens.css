@@ -1,0 +1,75 @@
+/* The run view's whole arbitrariness budget: every colour, size and length the page uses.
+   The palette is the documentation site's; the type scale is a dense desktop tool's
+   (13px body, five sizes). */
+@layer tokens {
+  :root {
+    color-scheme: light dark;
+
+    --font-ui: 'Inter Variable', inter, system-ui, -apple-system, sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+
+    --color-accent: light-dark(oklch(52% 0.19 285deg), oklch(74% 0.13 285deg));
+    --color-accent-soft: color-mix(in oklch, var(--color-accent) 14%, var(--color-surface));
+    --color-ink: light-dark(oklch(24% 0.015 275deg), oklch(92% 0.008 275deg));
+    --color-ink-dim: light-dark(oklch(46% 0.015 275deg), oklch(72% 0.01 275deg));
+    --color-surface: light-dark(oklch(99.5% 0.002 275deg), oklch(18% 0.01 275deg));
+    --color-raised: light-dark(oklch(97% 0.005 275deg), oklch(22% 0.012 275deg));
+    --color-hover: color-mix(in oklch, var(--color-ink) 7%, transparent);
+    --color-edge: color-mix(in oklch, var(--color-ink) 13%, transparent);
+    --color-backdrop: light-dark(oklch(93% 0.004 275deg), oklch(13% 0.008 275deg));
+    --color-warn: light-dark(oklch(55% 0.13 70deg), oklch(80% 0.12 80deg));
+    --color-warn-soft: color-mix(in oklch, var(--color-warn) 14%, transparent);
+    --color-danger: light-dark(oklch(55% 0.19 25deg), oklch(72% 0.16 25deg));
+    --color-danger-soft: color-mix(in oklch, var(--color-danger) 14%, transparent);
+
+    /* Marks drawn over a screenshot: a halo under each so it reads on any page. */
+    --color-mark: light-dark(oklch(52% 0.19 285deg), oklch(80% 0.13 285deg));
+    --color-mark-halo: oklch(100% 0 0deg / 85%);
+    --color-aim: oklch(60% 0.15 160deg);
+    --color-icon: currentcolor;
+
+    --text-label: 0.6875rem;
+    --text-small: 0.75rem;
+    --text-body: 0.8125rem;
+    --text-title: 0.9375rem;
+    --text-page: 1.25rem;
+    --leading-body: 1.45;
+    --leading-tight: 1.2;
+    --tracking-label: 0.06em;
+
+    --space-1: 0.25rem;
+    --space-1-5: 0.375rem;
+    --space-2: 0.5rem;
+    --space-3: 0.75rem;
+    --space-4: 1rem;
+
+    --row-height: 1.75rem;
+    --control-height: 1.75rem;
+    --radius-sm: 0.25rem;
+    --radius-md: 0.375rem;
+    --hairline: 1px solid var(--color-edge);
+    --focus-ring: 2px solid var(--color-accent);
+    --focus-offset: 2px;
+
+    --list-width: 22rem;
+    --field-min: 10rem;
+    --list-compact: 16rem;
+    --timeline-height: 3rem;
+    --table-max: 16rem;
+    --table-min: 40rem;
+    --badge-pad-inline: 0.375rem;
+    --badge-pad-block: 0.1875rem;
+    --num-width: 4.5ch;
+
+    --mark-stroke: 2px;
+    --mark-halo: 4px;
+  }
+
+  :root[data-theme='light'] {
+    color-scheme: light;
+  }
+
+  :root[data-theme='dark'] {
+    color-scheme: dark;
+  }
+}

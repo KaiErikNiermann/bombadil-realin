@@ -60,6 +60,8 @@ enum Command {
     Report(ReportArgs),
     /// List a run's input events, each with the Bombadil action it belongs to.
     Events(EventsArgs),
+    /// Write a page for looking through a run: each action's screenshot with its input drawn over it.
+    View(ViewArgs),
     /// Measure when Chrome counts two X11 presses as one multi-click (gap and distance).
     Clicks(ClicksArgs),
     /// Check what each input route needs and start each route for a moment; exits 1 when a route is not ready.
@@ -191,6 +193,15 @@ struct EventsArgs {
     format: EventsFormat,
 }
 
+#[derive(Args)]
+struct ViewArgs {
+    /// Run folder.
+    run: PathBuf,
+    /// Folder to write the page into (default: `view` in the run folder).
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum EventsFormat {
     Table,
@@ -240,6 +251,17 @@ async fn dispatch(command: Command) -> Result<ExitCode> {
         Command::Proxy(args) => run_proxy(args).await,
         Command::Clicks(args) => clicks(args).await,
         Command::Doctor(args) => doctor(args).await,
+        Command::View(args) => {
+            let out = args.out.unwrap_or_else(|| args.run.join("view"));
+            let written = realin::view::write(&args.run, &out)?;
+            warn_if_estimated(&args.run, written.attribution);
+            println!(
+                "{} ({} screenshots)",
+                written.page.display(),
+                written.screenshots
+            );
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Events(args) => {
             print_events(&args)?;
             Ok(ExitCode::SUCCESS)

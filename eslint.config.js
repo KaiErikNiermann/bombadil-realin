@@ -7,7 +7,7 @@ import globals from "globals";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-  { ignores: ["**/dist/**", "**/binaries/**", "node_modules/**", ".artifacts/**", ".remember/**", ".scratch/**", "docs/**"] },
+  { ignores: ["**/dist/**", "**/binaries/**", "node_modules/**", ".artifacts/**", ".remember/**", ".scratch/**", "docs/**", "crates/realin/src/view/vendor/**"] },
   js.configs.recommended,
   ...tseslint.configs.strictTypeChecked,
   ...tseslint.configs.stylisticTypeChecked,

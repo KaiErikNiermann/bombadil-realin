@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="generator" content="realin view" />
+    <link rel="icon" href="data:," />
+    <title>realin-title</title>
+    <style>
+      /* realin:styles */
+    </style>
+    <script>
+      // The theme chosen on an earlier visit, before the first paint.
+      try {
+        const theme = localStorage.getItem('realin-view-theme');
+        if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+      } catch {
+        // Storage is off (a file page in some browsers); the system theme applies.
+      }
+    </script>
+  </head>
+  <body>
+    <header class="top">
+      <div class="top-text">
+        <h1 class="page-title" id="run-name"></h1>
+        <p class="meta" id="run-meta"></p>
+      </div>
+      <button class="button" type="button" id="theme" aria-label="Switch between light and dark" title="Switch between light and dark">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+        </svg>
+      </button>
+    </header>
+    <main class="shell">
+      <aside class="actions" aria-label="Actions">
+        <div class="filters">
+          <input class="field" type="search" id="filter" placeholder="Filter actions" aria-label="Filter actions" />
+          <label class="check"><input type="checkbox" id="problems-only" /><span>Problems only</span></label>
+        </div>
+        <p class="list-count" id="list-count"></p>
+        <ol class="action-list" id="action-list" role="listbox" tabindex="0" aria-label="Actions"></ol>
+      </aside>
+      <section class="detail" aria-label="The selected action">
+        <div class="action-head">
+          <h2 class="pane-title" id="action-title"></h2>
+          <p class="meta" id="action-meta"></p>
+        </div>
+        <svg class="timeline" id="timeline" role="img" aria-label="Each action's longest wait for the page, over the run"></svg>
+        <div class="toolbar">
+          <div class="segmented" role="radiogroup" aria-label="Screenshot">
+            <button class="segment" type="button" role="radio" aria-checked="true" data-shot="before" title="The state Bombadil picked the action on">Picked on</button>
+            <button class="segment" type="button" role="radio" aria-checked="false" data-shot="after" id="shot-after" title="The state the action led to">Led to</button>
+          </div>
+          <div class="zoom">
+            <output class="readout" id="zoom-readout"></output>
+            <button class="button" type="button" id="fit">Fit</button>
+            <button class="button" type="button" id="actual">100%</button>
+          </div>
+          <ul class="legend" aria-label="Legend">
+            <li><svg class="swatch" viewBox="0 0 12 12" aria-hidden="true"><circle class="mark-press" cx="6" cy="6" r="4" /></svg>press</li>
+            <li><svg class="swatch" viewBox="0 0 12 12" aria-hidden="true"><circle class="mark-release" cx="6" cy="6" r="4" /></svg>release</li>
+            <li><svg class="swatch" viewBox="0 0 12 12" aria-hidden="true"><circle class="mark-move" cx="6" cy="6" r="2" /></svg>move</li>
+            <li><svg class="swatch" viewBox="0 0 12 12" aria-hidden="true"><path class="mark-aim" d="M6 1v10M1 6h10" /></svg>aimed at</li>
+            <li><svg class="swatch" viewBox="0 0 12 12" aria-hidden="true"><circle class="mark-press is-lost" cx="6" cy="6" r="4" /></svg>not seen by the page</li>
+          </ul>
+        </div>
+        <div class="zp-view viewer" id="viewer" tabindex="0" aria-label="Screenshot with the action's input drawn over it, zoomable">
+          <div class="zp-stage">
+            <img class="zp-image" id="shot" alt="" />
+            <svg class="zp-overlay" id="overlay" aria-hidden="true"></svg>
+          </div>
+        </div>
+        <p class="empty" id="no-shot" hidden>No screenshot: the run folder has no trace.bin.</p>
+        <div class="table-box">
+          <table class="events" aria-label="The action's input events">
+            <thead>
+              <tr>
+                <th scope="col" class="num">Event</th>
+                <th scope="col" class="num">After</th>
+                <th scope="col">Type</th>
+                <th scope="col" class="num">x</th>
+                <th scope="col" class="num">y</th>
+                <th scope="col">Detail</th>
+                <th scope="col">Seen</th>
+                <th scope="col" class="num">Wait</th>
+                <th scope="col">Notes</th>
+              </tr>
+            </thead>
+            <tbody id="event-rows"></tbody>
+          </table>
+          <p class="empty" id="no-events" hidden>This action sent no input through realin.</p>
+        </div>
+      </section>
+    </main>
+    <script type="application/json" id="run-data">
+      realin-data
+    </script>
+    <script>
+      /* realin:scripts */
+    </script>
+  </body>
+</html>
