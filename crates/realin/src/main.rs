@@ -1,0 +1,268 @@
+//! The `realin` command: run a Bombadil test with real pointer input, start the proxy on
+//! its own, or summarise run folders.
+
+use std::io::Write as _;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, Parser, Subcommand};
+use realin::harness::{self, RunOptions};
+use realin::options::{SHORT_TIME_LIMIT, TimeLimit, parse_display, parse_viewport_side};
+use realin::proxy::{self, InputMode, ProxyConfig};
+use realin::report;
+use tracing::warn;
+
+/// Exit code when the harness itself failed (Bombadil's own codes pass through otherwise).
+const EXIT_HARNESS: u8 = 3;
+/// Exit code for a usage error; clap's default of 2 is Bombadil's code for violations.
+const EXIT_USAGE: u8 = 64;
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "Run Bombadil tests with real X11 pointer input instead of CDP input"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+    /// Log filter for the harness's own messages (stderr), such as info or realin=debug.
+    #[arg(long, global = true, env = "REALIN_LOG", default_value = "info")]
+    log: String,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run a Bombadil test on headed Chrome in a private Xvfb display, through the proxy.
+    Run(RunArgs),
+    /// Start only the proxy, in front of a Chrome you started, until interrupted.
+    Proxy(ProxyArgs),
+    /// Summarise run folders.
+    Report(ReportArgs),
+}
+
+#[derive(Args)]
+struct RunArgs {
+    /// Start URL; with --serve, a path under the served folder (such as rows.html?fixed).
+    url: String,
+    /// Bombadil specification file.
+    spec: PathBuf,
+    /// Route for mouse events.
+    #[arg(long, value_enum, default_value = "x11")]
+    input: InputMode,
+    /// Bombadil --time-limit, such as 90s or 5m.
+    #[arg(long, default_value = "60s")]
+    time_limit: TimeLimit,
+    /// Folder to serve over HTTP for the test; pages may POST JSON lines to /__realin/log.
+    #[arg(long)]
+    serve: Option<PathBuf>,
+    /// Folder that holds run folders.
+    #[arg(long, env = "REALIN_RUNS_DIR", default_value = "realin-runs")]
+    runs_dir: PathBuf,
+    /// Run folder name (default: time, page and input mode).
+    #[arg(long)]
+    name: Option<String>,
+    #[arg(long, default_value = "1024", value_parser = parse_viewport_side)]
+    width: u16,
+    #[arg(long, default_value = "768", value_parser = parse_viewport_side)]
+    height: u16,
+    /// Stop at the first violation.
+    #[arg(long)]
+    exit_on_violation: bool,
+    /// Bombadil binary (default: `REALIN_BOMBADIL`, `node_modules`, then `PATH`).
+    #[arg(long)]
+    bombadil: Option<PathBuf>,
+    /// Chrome binary (default: `REALIN_CHROME`, then `PATH`).
+    #[arg(long)]
+    chrome: Option<PathBuf>,
+    /// Print the run's outcome as one JSON line at the end.
+    #[arg(long)]
+    json: bool,
+    /// Extra arguments for `bombadil browser test-external`, after `--`.
+    #[arg(last = true)]
+    bombadil_args: Vec<String>,
+}
+
+#[derive(Args)]
+struct ProxyArgs {
+    /// Chrome's remote debugging address, such as 127.0.0.1:9222.
+    #[arg(long)]
+    upstream: SocketAddr,
+    /// Route for mouse events.
+    #[arg(long, value_enum, default_value = "x11")]
+    input: InputMode,
+    /// The X display Chrome runs on, such as :3; required with --input x11.
+    #[arg(long, value_parser = parse_display)]
+    display: Option<String>,
+    /// Address to listen on; must be a loopback address.
+    #[arg(long, default_value = "127.0.0.1:0")]
+    listen: SocketAddr,
+    /// Append one JSON line per CDP mouse event to this file.
+    #[arg(long)]
+    event_log: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct ReportArgs {
+    /// Run folders.
+    #[arg(required = true)]
+    runs: Vec<PathBuf>,
+    /// Print a JSON array instead of a table.
+    #[arg(long)]
+    json: bool,
+}
+
+fn main() -> ExitCode {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(err) => {
+            let _ = err.print();
+            return if err.use_stderr() {
+                ExitCode::from(EXIT_USAGE)
+            } else {
+                ExitCode::SUCCESS
+            };
+        }
+    };
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_new(&cli.log).unwrap_or_else(|_| "info".into()),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("error: cannot start the async runtime: {err}");
+            return ExitCode::from(EXIT_HARNESS);
+        }
+    };
+    match runtime.block_on(dispatch(cli.command)) {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("error: {err:#}");
+            ExitCode::from(EXIT_HARNESS)
+        }
+    }
+}
+
+async fn dispatch(command: Command) -> Result<ExitCode> {
+    match command {
+        Command::Run(args) => run(args).await,
+        Command::Proxy(args) => run_proxy(args).await,
+        Command::Report(args) => {
+            let summaries = args
+                .runs
+                .iter()
+                .map(|r| report::summarise(r))
+                .collect::<Result<Vec<_>>>()?;
+            if args.json {
+                println!("{}", serde_json::to_string(&summaries)?);
+            } else {
+                println!("{}", report::table(&summaries));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+async fn run(args: RunArgs) -> Result<ExitCode> {
+    if !args.spec.is_file() {
+        bail!("spec {} is not a file", args.spec.display());
+    }
+    if args.time_limit.duration() < SHORT_TIME_LIMIT {
+        warn!(time_limit = %args.time_limit, "a run this short explores very little; did you mean minutes?");
+    }
+    if args.serve.is_none() && !args.url.contains("://") {
+        bail!(
+            "{:?} is not an absolute URL; give one, or --serve the folder it is in",
+            args.url
+        );
+    }
+    let name = args.name.unwrap_or_else(|| {
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let page = args
+            .url
+            .rsplit('/')
+            .next()
+            .unwrap_or("run")
+            .split(['?', '#', '.'])
+            .next()
+            .unwrap_or("run");
+        format!("{secs}-{page}-{}", args.input.as_str())
+    });
+    if name.contains('/') || name == ".." || name.is_empty() {
+        bail!("run name {name:?} must be a plain folder name");
+    }
+    let opts = RunOptions {
+        url: args.url,
+        serve: args.serve,
+        spec: std::path::absolute(&args.spec)?,
+        input: args.input,
+        time_limit: args.time_limit,
+        run_dir: std::path::absolute(args.runs_dir.join(name))?,
+        width: args.width,
+        height: args.height,
+        exit_on_violation: args.exit_on_violation,
+        bombadil: match args.bombadil {
+            Some(path) => path,
+            None => harness::find_bombadil()?,
+        },
+        chrome: match args.chrome {
+            Some(path) => path,
+            None => harness::find_chrome()?,
+        },
+        bombadil_args: args.bombadil_args,
+    };
+    let outcome = harness::run(&opts).await?;
+    if args.json {
+        println!("{}", serde_json::to_string(&outcome)?);
+    } else {
+        eprintln!("run folder: {}", outcome.run_dir.display());
+    }
+    Ok(ExitCode::from(u8::try_from(outcome.exit_code).unwrap_or(1)))
+}
+
+async fn run_proxy(args: ProxyArgs) -> Result<ExitCode> {
+    if !args.listen.ip().is_loopback() {
+        bail!(
+            "--listen {} is not a loopback address; the proxy gives full control of the browser",
+            args.listen
+        );
+    }
+    if args.input == InputMode::X11 && args.display.is_none() {
+        bail!("--input x11 needs --display, the X display Chrome runs on");
+    }
+    if args.input == InputMode::Cdp && args.display.is_some() {
+        warn!("--display does nothing with --input cdp");
+    }
+    let listener = tokio::net::TcpListener::bind(args.listen)
+        .await
+        .with_context(|| format!("cannot listen on {}", args.listen))?;
+    let handle = proxy::start(
+        ProxyConfig {
+            upstream: args.upstream,
+            mode: args.input,
+            display: args.display,
+            event_log: args.event_log,
+        },
+        listener,
+    )?;
+    // One JSON line on stdout says the proxy is ready and where; wrappers wait for it.
+    let ready =
+        serde_json::json!({ "event": "listening", "url": handle.url(), "input": args.input });
+    let mut stdout = std::io::stdout();
+    writeln!(stdout, "{ready}")?;
+    stdout.flush()?;
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term.recv() => {}
+    }
+    handle.shutdown().await;
+    Ok(ExitCode::SUCCESS)
+}

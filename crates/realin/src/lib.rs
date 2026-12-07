@@ -1,0 +1,14 @@
+//! Run [Bombadil](https://github.com/antithesishq/bombadil) tests with real window-system
+//! pointer input instead of Chrome DevTools Protocol input.
+//!
+//! - [`proxy`]: a CDP proxy that carries out `Input.dispatchMouseEvent` as XTest events.
+//! - [`translate`]: the pure mapping from CDP mouse events to pointer steps.
+//! - [`harness`]: Xvfb, headed Chrome, a page server and Bombadil for one run.
+//! - [`report`]: summaries of run folders.
+
+pub mod harness;
+pub mod options;
+pub mod proxy;
+pub mod report;
+pub mod translate;
+pub mod xinput;

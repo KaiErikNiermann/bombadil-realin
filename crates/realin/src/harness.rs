@@ -1,0 +1,488 @@
+//! One Bombadil test against headed Chrome on a private Xvfb display, through the proxy.
+//!
+//! Both input modes use the same display, browser, proxy and spec; they differ only in
+//! whether mouse events reach Chrome over CDP or through the X server. A run writes
+//! `bombadil.log`, `trace.bin`, `input.jsonl`, `chrome.log`, `run.json` and, when pages post
+//! to the event sink, `page-events.jsonl` into its run folder.
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::routing::post;
+use serde::Serialize;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+use tokio::process::{Child, Command};
+use tower_http::services::ServeDir;
+use tracing::{info, warn};
+
+use crate::options::TimeLimit;
+use crate::proxy::{self, InputMode, ProxyConfig};
+use crate::report::{self, RunSummary};
+
+/// The path pages post JSON lines to, when the harness serves them.
+pub const EVENT_SINK_PATH: &str = "/__realin/log";
+
+/// Everything one run needs.
+#[derive(Debug, Clone)]
+pub struct RunOptions {
+    /// An absolute URL, or with `serve`, a path under the served folder.
+    pub url: String,
+    /// A folder to serve over HTTP for the test, with the event sink.
+    pub serve: Option<PathBuf>,
+    pub spec: PathBuf,
+    pub input: InputMode,
+    pub time_limit: TimeLimit,
+    pub run_dir: PathBuf,
+    pub width: u16,
+    pub height: u16,
+    pub exit_on_violation: bool,
+    pub bombadil: PathBuf,
+    pub chrome: PathBuf,
+    /// Passed to `bombadil browser test-external` before the URL and spec.
+    pub bombadil_args: Vec<String>,
+}
+
+/// What a run left behind, also written to `run.json` in the run folder.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunOutcome {
+    pub run_dir: PathBuf,
+    pub input: InputMode,
+    pub url: String,
+    pub spec: PathBuf,
+    /// Bombadil's exit code.
+    pub exit_code: i32,
+    pub duration_s: f64,
+    pub summary: RunSummary,
+}
+
+/// Find a Chrome or Chromium binary: `REALIN_CHROME`, then the usual names on `PATH`.
+///
+/// # Errors
+///
+/// None is installed.
+pub fn find_chrome() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("REALIN_CHROME") {
+        return Ok(path.into());
+    }
+    [
+        "google-chrome-stable",
+        "google-chrome",
+        "chromium",
+        "chromium-browser",
+    ]
+    .into_iter()
+    .find_map(|name| which::which(name).ok())
+    .context("no Chrome or Chromium found on PATH; set REALIN_CHROME or pass --chrome")
+}
+
+/// Find Bombadil's native binary: `REALIN_BOMBADIL`, then the npm package under a
+/// `node_modules` in or above the current folder, then `bombadil` on `PATH`.
+///
+/// # Errors
+///
+/// None is found.
+pub fn find_bombadil() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("REALIN_BOMBADIL") {
+        return Ok(path.into());
+    }
+    let package_binary = Path::new("node_modules/@antithesishq/bombadil/binaries")
+        .join(format!("bombadil-linux-{}", bombadil_arch()));
+    std::env::current_dir()?
+        .ancestors()
+        .map(|dir| dir.join(&package_binary))
+        .find(|p| p.is_file())
+        .or_else(|| which::which("bombadil").ok())
+        .context("no Bombadil found: install @antithesishq/bombadil, set REALIN_BOMBADIL or pass --bombadil")
+}
+
+fn bombadil_arch() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x64"
+    }
+}
+
+/// Run one test and return Bombadil's exit code with the run's summary.
+///
+/// # Errors
+///
+/// Xvfb, Chrome, the servers or Bombadil could not be started.
+pub async fn run(opts: &RunOptions) -> Result<RunOutcome> {
+    check_run_dir_unused(&opts.run_dir)?;
+    tokio::fs::create_dir_all(&opts.run_dir)
+        .await
+        .with_context(|| format!("cannot create run folder {}", opts.run_dir.display()))?;
+    let started = Instant::now();
+
+    let mut xvfb = Xvfb::start(opts.width, opts.height).await?;
+    let result = async {
+        let pages = match &opts.serve {
+            Some(dir) => Some(serve_pages(dir, &opts.run_dir.join("page-events.jsonl")).await?),
+            None => None,
+        };
+        let url = resolve_url(&opts.url, pages.as_ref().map(|p| p.addr))?;
+        let chrome_port = free_port()?;
+        let mut chrome = Chrome::start(opts, &xvfb.display, chrome_port).await?;
+        let proxy_result = async {
+            let proxy = proxy::start(
+                ProxyConfig {
+                    upstream: SocketAddr::from((Ipv4Addr::LOCALHOST, chrome_port)),
+                    mode: opts.input,
+                    display: Some(xvfb.display.clone()),
+                    event_log: Some(opts.run_dir.join("input.jsonl")),
+                },
+                TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?,
+            )?;
+            info!(display = %xvfb.display, input = opts.input.as_str(), run_dir = %opts.run_dir.display(), "starting bombadil");
+            let code = run_bombadil(opts, &url, &proxy.url()).await;
+            proxy.shutdown().await;
+            Ok::<_, anyhow::Error>((code?, url))
+        }
+        .await;
+        chrome.stop().await;
+        if let Some(pages) = pages {
+            pages.task.abort();
+        }
+        proxy_result
+    }
+    .await;
+    xvfb.stop().await;
+    let (exit_code, url) = result?;
+
+    let outcome = RunOutcome {
+        run_dir: opts.run_dir.clone(),
+        input: opts.input,
+        url,
+        spec: opts.spec.clone(),
+        exit_code,
+        duration_s: (started.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+        summary: report::summarise(&opts.run_dir)?,
+    };
+    tokio::fs::write(
+        opts.run_dir.join("run.json"),
+        serde_json::to_vec_pretty(&outcome)?,
+    )
+    .await?;
+    Ok(outcome)
+}
+
+/// Refuse a run folder that already holds files: the event logs are appended to, so a
+/// second run in the same folder would mix its counts with the first's.
+///
+/// # Errors
+///
+/// The folder exists and is not empty, or cannot be read.
+pub fn check_run_dir_unused(run_dir: &Path) -> Result<()> {
+    match std::fs::read_dir(run_dir) {
+        Ok(mut entries) => {
+            if entries.next().is_some() {
+                bail!(
+                    "run folder {} already holds a run; pass another --name or delete it",
+                    run_dir.display()
+                );
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).with_context(|| format!("cannot read {}", run_dir.display())),
+    }
+}
+
+/// Resolve the start URL against the page server, when there is one.
+///
+/// # Errors
+///
+/// A relative URL with nothing serving it.
+pub fn resolve_url(url: &str, pages: Option<SocketAddr>) -> Result<String> {
+    if url.contains("://") {
+        return Ok(url.to_owned());
+    }
+    match pages {
+        Some(addr) => Ok(format!("http://{addr}/{}", url.trim_start_matches('/'))),
+        None => bail!("{url:?} is not an absolute URL; give one, or --serve a folder it is in"),
+    }
+}
+
+fn free_port() -> Result<u16> {
+    Ok(std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
+        .local_addr()?
+        .port())
+}
+
+/// A child process in its own process group, stopped as a group.
+struct Group {
+    child: Child,
+    name: &'static str,
+}
+
+impl Group {
+    async fn stop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_some() {
+            return;
+        }
+        let pid = self
+            .child
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(rustix::process::Pid::from_raw);
+        if let Some(pid) = pid {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::TERM);
+            if tokio::time::timeout(Duration::from_secs(5), self.child.wait())
+                .await
+                .is_ok()
+            {
+                return;
+            }
+            warn!(name = self.name, "did not stop on SIGTERM; killing it");
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
+        let _ = self.child.kill().await;
+    }
+}
+
+struct Xvfb {
+    group: Group,
+    display: String,
+}
+
+impl Xvfb {
+    async fn start(width: u16, height: u16) -> Result<Self> {
+        let mut child = Command::new("Xvfb")
+            .args(["-displayfd", "1", "-screen", "0"])
+            .arg(format!("{width}x{height}x24"))
+            .args(["-nolisten", "tcp", "+extension", "XTEST"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .context("cannot start Xvfb; is it installed?")?;
+        let stdout = child.stdout.take().context("Xvfb stdout")?;
+        let mut group = Group {
+            child,
+            name: "Xvfb",
+        };
+        let line = tokio::time::timeout(Duration::from_secs(10), async {
+            BufReader::new(stdout).lines().next_line().await
+        })
+        .await;
+        match line {
+            Ok(Ok(Some(n))) if !n.trim().is_empty() => Ok(Self {
+                group,
+                display: format!(":{}", n.trim()),
+            }),
+            _ => {
+                group.stop().await;
+                bail!("Xvfb did not report a display number")
+            }
+        }
+    }
+
+    async fn stop(&mut self) {
+        self.group.stop().await;
+    }
+}
+
+struct Chrome {
+    group: Group,
+}
+
+impl Chrome {
+    async fn start(opts: &RunOptions, display: &str, port: u16) -> Result<Self> {
+        let profile = opts.run_dir.join("profile");
+        let log = std::fs::File::create(opts.run_dir.join("chrome.log"))?;
+        let child = Command::new(&opts.chrome)
+            .arg(format!("--remote-debugging-port={port}"))
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .args([
+                "--ozone-platform=x11",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-gpu",
+                "--disable-features=Translate,MediaRouter",
+                "--password-store=basic",
+                "--kiosk",
+                "--window-position=0,0",
+            ])
+            .arg(format!("--window-size={},{}", opts.width, opts.height))
+            .arg("about:blank")
+            .env("DISPLAY", display)
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("XDG_SESSION_TYPE")
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(log))
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .with_context(|| format!("cannot start {}", opts.chrome.display()))?;
+        let mut chrome = Self {
+            group: Group {
+                child,
+                name: "Chrome",
+            },
+        };
+        if let Err(err) = wait_http(&format!("http://127.0.0.1:{port}/json/version")).await {
+            chrome.stop().await;
+            return Err(err);
+        }
+        Ok(chrome)
+    }
+
+    async fn stop(&mut self) {
+        self.group.stop().await;
+    }
+}
+
+async fn wait_http(url: &str) -> Result<()> {
+    let client = reqwest::Client::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Ok(resp) = client.get(url).send().await
+            && resp.status().is_success()
+        {
+            return Ok(());
+        }
+        if Instant::now() > deadline {
+            bail!("{url} did not answer within 20 s");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+struct Pages {
+    addr: SocketAddr,
+    task: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+/// Append one posted body to the page event log as a line.
+async fn append(State(sink): State<PathBuf>, body: Bytes) -> StatusCode {
+    let line = String::from_utf8_lossy(&body).replace('\n', " ");
+    if line.trim().is_empty() {
+        return StatusCode::NO_CONTENT;
+    }
+    let write = async {
+        let mut file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&sink)
+            .await?;
+        file.write_all(format!("{}\n", line.trim()).as_bytes())
+            .await
+    };
+    match write.await {
+        Ok(()) => StatusCode::NO_CONTENT,
+        Err(err) => {
+            warn!(%err, "cannot write page events");
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    }
+}
+
+/// Serve `dir`, and append every body posted to [`EVENT_SINK_PATH`] to `sink` as one line.
+async fn serve_pages(dir: &Path, sink: &Path) -> Result<Pages> {
+    if !dir.is_dir() {
+        bail!("{} is not a folder to serve", dir.display());
+    }
+    let app = Router::new()
+        .route(EVENT_SINK_PATH, post(append))
+        .with_state(sink.to_path_buf())
+        .fallback_service(ServeDir::new(dir));
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    let task = tokio::spawn(async move { axum::serve(listener, app).await });
+    Ok(Pages { addr, task })
+}
+
+async fn run_bombadil(opts: &RunOptions, url: &str, proxy_url: &str) -> Result<i32> {
+    let mut cmd = Command::new(&opts.bombadil);
+    cmd.args([
+        "browser",
+        "test-external",
+        "--remote-debugger",
+        proxy_url,
+        "--create-target",
+    ])
+    .args([
+        "--width",
+        &opts.width.to_string(),
+        "--height",
+        &opts.height.to_string(),
+    ])
+    .args(["--time-limit", &opts.time_limit.to_string()])
+    .arg("--output-path")
+    .arg(opts.run_dir.join("trace.bin"))
+    .arg("--output-path-overwrite");
+    if opts.exit_on_violation {
+        cmd.arg("--exit-on-violation");
+    }
+    cmd.args(&opts.bombadil_args).arg(url).arg(&opts.spec);
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .with_context(|| format!("cannot start {}", opts.bombadil.display()))?;
+    let mut out = BufReader::new(child.stdout.take().context("bombadil stdout")?).lines();
+    let mut err = BufReader::new(child.stderr.take().context("bombadil stderr")?).lines();
+    let mut log = tokio::fs::File::create(opts.run_dir.join("bombadil.log")).await?;
+    let mut stdout = tokio::io::stdout();
+    let (mut out_open, mut err_open) = (true, true);
+    while out_open || err_open {
+        let line = tokio::select! {
+            l = out.next_line(), if out_open => l?.or_else(|| { out_open = false; None }),
+            l = err.next_line(), if err_open => l?.or_else(|| { err_open = false; None }),
+        };
+        if let Some(line) = line {
+            log.write_all(line.as_bytes()).await?;
+            log.write_all(b"\n").await?;
+            stdout.write_all(line.as_bytes()).await?;
+            stdout.write_all(b"\n").await?;
+        }
+    }
+    log.flush().await?;
+    let status = child.wait().await?;
+    Ok(status.code().unwrap_or(128))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_used_run_folder_is_refused_and_a_new_or_empty_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(check_run_dir_unused(&dir.path().join("new")).is_ok());
+        assert!(check_run_dir_unused(dir.path()).is_ok());
+        std::fs::write(dir.path().join("input.jsonl"), "{}\n").unwrap();
+        let err = check_run_dir_unused(dir.path()).unwrap_err().to_string();
+        assert!(err.contains("already holds a run"), "{err}");
+    }
+
+    #[test]
+    fn absolute_urls_pass_through() {
+        assert_eq!(
+            resolve_url("https://x.test/a", None).unwrap(),
+            "https://x.test/a"
+        );
+    }
+
+    #[test]
+    fn relative_urls_need_a_server() {
+        let addr: SocketAddr = "127.0.0.1:4000".parse().unwrap();
+        assert_eq!(
+            resolve_url("/rows.html?fixed", Some(addr)).unwrap(),
+            "http://127.0.0.1:4000/rows.html?fixed"
+        );
+        assert!(resolve_url("rows.html", None).is_err());
+    }
+}
