@@ -1,5 +1,11 @@
 // Runs the real `realin` binary (built by `just build`), without a browser.
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
 import { describe, expect, it } from "vitest";
+
+import { ensureExecutable } from "../src/binary.js";
 
 import { EXIT_HARNESS, EXIT_USAGE, RealinError, run, startProxy } from "../src/index.js";
 
@@ -9,6 +15,27 @@ const refused = (exitCode: number, text: string) =>
     exitCode,
     message: expect.stringContaining(text) as unknown,
   }) as unknown;
+
+describe("ensureExecutable", () => {
+  it("adds the execute bits a pnpm-packed binary lost, and leaves an executable one alone", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "realin-mode-"));
+    try {
+      const packed = path.join(dir, "packed");
+      await writeFile(packed, "#!/bin/sh\n", { mode: 0o644 });
+      ensureExecutable(packed);
+      const packedMode = await stat(packed);
+      expect(packedMode.mode & 0o777).toBe(0o755);
+
+      const own = path.join(dir, "own");
+      await writeFile(own, "#!/bin/sh\n", { mode: 0o700 });
+      ensureExecutable(own);
+      const ownMode = await stat(own);
+      expect(ownMode.mode & 0o777).toBe(0o700);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("run", () => {
   it("rejects a time limit that ends the run before it starts, as a usage error", async () => {

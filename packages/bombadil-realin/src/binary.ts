@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,9 +19,33 @@ export function resolveBinary(env: NodeJS.ProcessEnv = process.env): string {
   if (fromEnvironment !== undefined && fromEnvironment !== "") return fromEnvironment;
   const shipped = path.join(packageRoot, "binaries", `realin-linux-${linuxArch()}`);
   if (!existsSync(shipped)) {
-    throw new Error(`no realin binary at ${shipped}; build it (just build) or set REALIN_BINARY`);
+    throw new Error(
+      `this bombadil-realin package has no realin binary (${shipped}): it was packed without one; ` +
+        "reinstall it from a tarball made with `just pack`, or set REALIN_BINARY",
+    );
   }
+  ensureExecutable(shipped);
   return shipped;
+}
+
+/**
+ * Give the shipped binary back the execute bits it lost: pnpm 10's `pack` (10.32.1 to 10.34.9;
+ * 11 and 12 keep the bits) writes files that are not `bin` entries with mode 0644, so a package
+ * packed with it installs a binary that cannot be run.
+ */
+export function ensureExecutable(file: string): void {
+  try {
+    accessSync(file, constants.X_OK);
+    return;
+  } catch {
+    // Not executable for this user: add the execute bits wherever there is a read bit.
+  }
+  const mode = statSync(file).mode & 0o777;
+  try {
+    chmodSync(file, mode | ((mode & 0o444) >> 2));
+  } catch (error) {
+    throw new Error(`${file} is not executable and cannot be made so`, { cause: error });
+  }
 }
 
 /**
