@@ -90,13 +90,18 @@ pub const PROBE_SOURCE: &str = r#"
     doc: Math.random().toString(36).slice(2), mousemove: 0, mousedown: 0, mouseup: 0,
     keydown: 0, keyup: 0, x: -1, y: -1,
   });
-  for (const type of ["mousemove", "mousedown", "mouseup"]) {
-    addEventListener(type, (e) => {
+  // Each mouse event counts with its pointer event: a page that cancels the mouse's
+  // pointerdown also cancels mousemove, mousedown and mouseup until the button is released,
+  // but the pointer events still arrive.
+  for (const [type, pointer] of [["mousemove", "pointermove"], ["mousedown", "pointerdown"], ["mouseup", "pointerup"]]) {
+    const count = (e) => {
       if (!e.isTrusted) return;
       s[type]++;
       s.x = e.clientX;
       s.y = e.clientY;
-    }, { capture: true });
+    };
+    addEventListener(type, count, { capture: true });
+    addEventListener(pointer, (e) => { if (e.pointerType === "mouse") count(e); }, { capture: true });
   }
   for (const type of ["keydown", "keyup"]) {
     addEventListener(type, (e) => { if (e.isTrusted) s[type]++; }, { capture: true });
