@@ -60,6 +60,27 @@ enum Command {
     Report(ReportArgs),
     /// Measure when Chrome counts two X11 presses as one multi-click (gap and distance).
     Clicks(ClicksArgs),
+    /// Check what each input route needs and start each route for a moment; exits 1 when a route is not ready.
+    Doctor(DoctorArgs),
+}
+
+#[derive(Args)]
+struct DoctorArgs {
+    /// Route to check; repeat for several (default: all three).
+    #[arg(long, value_enum)]
+    input: Vec<InputMode>,
+    /// Only look for the programs and their versions; do not start anything.
+    #[arg(long)]
+    no_live: bool,
+    /// Chrome binary to check (default: `REALIN_CHROME`, then `PATH`).
+    #[arg(long)]
+    chrome: Option<PathBuf>,
+    /// Bombadil binary to check (default: `REALIN_BOMBADIL`, the project's package, then `PATH`).
+    #[arg(long)]
+    bombadil: Option<PathBuf>,
+    /// Print the report as JSON.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -198,6 +219,7 @@ async fn dispatch(command: Command) -> Result<ExitCode> {
         Command::Run(args) => run(args).await,
         Command::Proxy(args) => run_proxy(args).await,
         Command::Clicks(args) => clicks(args).await,
+        Command::Doctor(args) => doctor(args).await,
         Command::Report(args) => {
             let summaries = args
                 .runs
@@ -212,6 +234,32 @@ async fn dispatch(command: Command) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+async fn doctor(args: DoctorArgs) -> Result<ExitCode> {
+    let inputs = if args.input.is_empty() {
+        vec![InputMode::Cdp, InputMode::X11, InputMode::Wayland]
+    } else {
+        args.input
+    };
+    let report = realin::doctor::run(&realin::doctor::Options {
+        inputs,
+        live: !args.no_live,
+        chrome: args.chrome,
+        bombadil: args.bombadil,
+        work_dir: std::env::temp_dir(),
+    })
+    .await;
+    if args.json {
+        println!("{}", serde_json::to_string(&report)?);
+    } else {
+        println!("{}", realin::doctor::table(&report));
+    }
+    Ok(if report.ready {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 fn check_run_name(name: &str) -> Result<()> {
