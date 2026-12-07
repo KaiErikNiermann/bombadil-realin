@@ -59,6 +59,22 @@ The key probe (`examples/pages/keys.html`, `just probe-keys`) logs every `keydow
 
 Over CDP, `TypeText` reaches the page as `beforeinput` and `input` with the whole string and no key events at all, so a page that listens for keys (shortcuts, typeahead, a key-driven editor) never sees typing. Through X11 each character is a key press with its own `keydown`/`keyup`, capitals come with a Shift press, and a line break is an Enter key press: in a single-line `<input>` it types nothing, as for a person, while CDP's `insertText` handed the page the line break (21 of them in this run) for value sanitising to remove.
 
+## The Wayland route
+
+`--input wayland` runs the same test on a nested KWin instead of Xvfb: a `dbus-daemon` of its own, `kwin_wayland --virtual` on that bus, and Chrome with `--ozone-platform=wayland` inside it. The proxy asks KWin for an EIS (libei) connection through `org.kde.KWin.EIS.RemoteDesktop.connectToEIS` on that private bus (KWin 6.8.2 `src/plugins/eis/eisbackend.cpp`), binds an absolute pointer with buttons and a keyboard, and sends Bombadil's mouse and key events as that emulated device's events (`crates/realin/src/eis.rs`). KWin routes them like a physical device's, and Chrome receives them as `wl_pointer` and `wl_keyboard` events. Key presses are looked up in the xkb keymap KWin sends with the keyboard.
+
+The private bus matters twice over: a nested KWin on the desktop's own session bus registers its global shortcuts there and marks the desktop's shortcuts inactive when it exits, and its EIS interface would be open to every program on that bus.
+
+In one run per page on this route (Chrome 156, KWin 6.8.2):
+
+| Page | Time | Actions | Clicks by `detail` | Result |
+| --- | --- | --- | --- | --- |
+| `probe.html` | 30 s | 198 Click, 67 DoubleClick, 77 drags | 1: 276, 2: 100, 3: 32 | 0 undelivered, p99 delivery 20 ms |
+| `rows.html` | 60 s | 886 Click, 298 DoubleClick | 1: 837, 2: 376, 3: 110 | 110 `noUncaughtExceptions`, one per triple click |
+| `keys.html` | 40 s | keys and text | 1300 `keydown` (120 Shift) | 0 undelivered, all trusted |
+
+uinput was not used: a uinput device is a kernel device, so the desktop's own compositor would pick it up and the injected input would move the real pointer. A nested KWin on a virtual output reads no input devices of its own.
+
 ## The demo: a bug only real input finds
 
 `examples/pages/rows.html` is a list where one click selects a row and a double click renames it. Its click handler dispatches on the click count and knows only 1 and 2 (`byClickCount[e.detail](row)`), so a real triple click throws a `TypeError`. `rows.html?fixed` treats counts above 2 as a double click, as the negative control. `examples/specs/rows.ts` clicks and double-clicks rows and checks Bombadil's `noUncaughtExceptions` plus three invariants of the list.
@@ -85,7 +101,7 @@ noUncaughtExceptions was violated:
 
 ## Running it
 
-Needs Linux with `Xvfb` (with the XTEST extension), Google Chrome or Chromium, Rust 1.94+, Node (tested on 26), pnpm and `just`. The Rust tests also need libfaketime.
+Needs Linux with `Xvfb` (with the XTEST extension), Google Chrome or Chromium, Rust 1.94+, Node (tested on 26), pnpm and `just`. The Rust tests also need libfaketime. The `wayland` route also needs KWin 6.1 or later (`kwin_wayland`; tested with 6.8.2), `dbus-daemon` and libxkbcommon.
 
 ```bash
 just setup                  # npm dependencies, including Bombadil
@@ -94,6 +110,7 @@ just demo 60s               # the three demo runs, then a summary
 just probe 45s              # the event probe through both routes
 just probe-keys 45s         # the key and text probe through both routes
 just run rows.html examples/specs/rows.ts x11 2m --exit-on-violation
+just run rows.html examples/specs/rows.ts wayland 2m   # the same through a nested KWin
 just report                 # summarise every run folder
 ```
 
@@ -110,7 +127,8 @@ Cargo's target folder, the npm package store and run folders go under `$REALIN_A
 ## Limits
 
 - XTest injects at the X server, not at the kernel (evdev/uinput), so input-device properties such as pointer acceleration, pen pressure or touch are not covered. Wheel events stay on CDP, and so do key events with modifiers and characters the keymap lacks. No input method runs, so composition (`isComposing`) is not covered, and keys are pressed and released without a hold, so there is no key repeat.
-- Chrome runs on Xvfb with no window manager, so window focus and stacking are not exercised.
+- On Xvfb Chrome runs with no window manager, so window focus and stacking are not exercised; on the `wayland` route KWin manages its one window.
+- The `wayland` route needs KWin: other compositors offer EIS only through the RemoteDesktop portal, which asks the user to allow it.
 - `bombadil browser shrink` and `--reproduce` replay through whichever route the proxy is in. A replay through X11 depends on timing (click counting is time-based), so a reproduced trace may not fail again.
 - realin's own waits, timeouts and durations use a monotonic clock, and the wall clock only names run folders. Bombadil's `--time-limit` follows the wall clock, though: a clock step of +20 s during a 30 s run ended it after 10.5 s, and -20 s stretched it to 50.5 s (`just clock-step 20 30 hold`). Alternating ±5 s steps once a second changed nothing visible.
 - The proxy installs a small listener in each page (`window.__realinSeen`) to know when an injected event has arrived, and makes one pointer move per page session for calibration.

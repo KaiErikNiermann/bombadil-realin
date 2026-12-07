@@ -7,6 +7,7 @@
 //! - [`report`]: summaries of run folders.
 
 pub mod clicks;
+pub mod eis;
 pub mod harness;
 pub mod keys;
 pub mod options;

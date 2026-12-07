@@ -196,6 +196,7 @@ pub async fn run(opts: &RunOptions) -> Result<RunOutcome> {
         chrome: &opts.chrome,
         serve: opts.serve.as_deref(),
         start_url: None,
+        server: DisplayServer::for_input(opts.input),
     })
     .await?;
     let result = async {
@@ -204,13 +205,15 @@ pub async fn run(opts: &RunOptions) -> Result<RunOutcome> {
             ProxyConfig {
                 upstream: SocketAddr::from((Ipv4Addr::LOCALHOST, desktop.chrome_port)),
                 mode: opts.input,
-                display: Some(desktop.display.clone()),
+                display: desktop.display().map(str::to_owned),
                 event_log: Some(opts.run_dir.join("input.jsonl")),
-                cookie: Some(desktop.cookie.clone()),
+                cookie: desktop.cookie().cloned(),
+                eis_bus: desktop.eis_bus().map(str::to_owned),
             },
             TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?,
-        )?;
-        info!(display = %desktop.display, input = opts.input.as_str(), run_dir = %opts.run_dir.display(), "starting bombadil");
+        )
+        .await?;
+        info!(screen = %desktop.describe(), input = opts.input.as_str(), run_dir = %opts.run_dir.display(), "starting bombadil");
         let code = run_bombadil(opts, &url, &proxy.url()).await;
         proxy.shutdown().await;
         Ok::<_, anyhow::Error>((code?, url))
@@ -310,6 +313,26 @@ impl Group {
     }
 }
 
+/// Which display server a [`Desktop`] runs Chrome on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DisplayServer {
+    /// Xvfb, for CDP and XTest input.
+    Xvfb,
+    /// A nested KWin on a virtual output, for EIS input.
+    Kwin,
+}
+
+impl DisplayServer {
+    /// The display server an input mode needs: KWin for `wayland`, Xvfb otherwise.
+    #[must_use]
+    pub fn for_input(input: InputMode) -> Self {
+        match input {
+            InputMode::Wayland => Self::Kwin,
+            InputMode::Cdp | InputMode::X11 => Self::Xvfb,
+        }
+    }
+}
+
 /// What a [`Desktop`] starts.
 pub(crate) struct DesktopOptions<'a> {
     pub run_dir: &'a Path,
@@ -320,27 +343,56 @@ pub(crate) struct DesktopOptions<'a> {
     pub serve: Option<&'a Path>,
     /// The page Chrome opens, a path under `serve` or an absolute URL (default: a blank page).
     pub start_url: Option<&'a str>,
+    pub server: DisplayServer,
 }
 
-/// A private Xvfb display, an optional page server and headed Chrome on that display.
-///
-/// Without an auth file Xvfb lets every local user read the screen and inject input, so the
-/// display takes a random cookie from an owner-only file in the run folder.
+/// The screen Chrome draws on.
+#[allow(clippy::large_enum_variant, reason = "one per run")]
+enum Screen {
+    /// Without an auth file Xvfb lets every local user read the screen and inject input, so
+    /// the display takes a random cookie from an owner-only file in the run folder.
+    X11 {
+        xvfb: Xvfb,
+        cookie: XCookie,
+    },
+    Wayland(NestedKwin),
+}
+
+impl Screen {
+    async fn start(opts: &DesktopOptions<'_>) -> Result<Self> {
+        match opts.server {
+            DisplayServer::Xvfb => {
+                let cookie = XCookie::generate()?;
+                let authority = opts.run_dir.join("xauthority");
+                cookie.write_authority(&authority)?;
+                let xvfb = Xvfb::start(opts.width, opts.height, &authority).await?;
+                Ok(Self::X11 { xvfb, cookie })
+            }
+            DisplayServer::Kwin => Ok(Self::Wayland(
+                NestedKwin::start(opts.width, opts.height, opts.run_dir).await?,
+            )),
+        }
+    }
+
+    async fn stop(&mut self) {
+        match self {
+            Self::X11 { xvfb, .. } => xvfb.stop().await,
+            Self::Wayland(kwin) => kwin.stop().await,
+        }
+    }
+}
+
+/// A private display, an optional page server and headed Chrome on that display.
 pub(crate) struct Desktop {
-    pub cookie: XCookie,
-    pub display: String,
     pub chrome_port: u16,
+    screen: Screen,
     pages: Option<Pages>,
-    xvfb: Xvfb,
     chrome: Chrome,
 }
 
 impl Desktop {
     pub async fn start(opts: &DesktopOptions<'_>) -> Result<Self> {
-        let cookie = XCookie::generate()?;
-        let authority = opts.run_dir.join("xauthority");
-        cookie.write_authority(&authority)?;
-        let mut xvfb = Xvfb::start(opts.width, opts.height, &authority).await?;
+        let mut screen = Screen::start(opts).await?;
         let rest = async {
             let pages = match opts.serve {
                 Some(dir) => Some(serve_pages(dir, &opts.run_dir.join("page-events.jsonl")).await?),
@@ -352,7 +404,7 @@ impl Desktop {
                     None => "about:blank".to_owned(),
                 };
                 let port = free_port()?;
-                let chrome = Chrome::start(opts, &xvfb.display, &authority, port, &url).await?;
+                let chrome = Chrome::start(opts, &screen, port, &url).await?;
                 Ok::<_, anyhow::Error>((chrome, port))
             }
             .await;
@@ -369,17 +421,47 @@ impl Desktop {
         .await;
         match rest {
             Ok((pages, chrome, chrome_port)) => Ok(Self {
-                cookie,
-                display: xvfb.display.clone(),
                 chrome_port,
+                screen,
                 pages,
-                xvfb,
                 chrome,
             }),
             Err(err) => {
-                xvfb.stop().await;
+                screen.stop().await;
                 Err(err)
             }
+        }
+    }
+
+    /// The X display, on Xvfb.
+    pub fn display(&self) -> Option<&str> {
+        match &self.screen {
+            Screen::X11 { xvfb, .. } => Some(&xvfb.display),
+            Screen::Wayland(_) => None,
+        }
+    }
+
+    /// The X display's cookie, on Xvfb.
+    pub fn cookie(&self) -> Option<&XCookie> {
+        match &self.screen {
+            Screen::X11 { cookie, .. } => Some(cookie),
+            Screen::Wayland(_) => None,
+        }
+    }
+
+    /// The compositor's D-Bus address, on KWin.
+    pub fn eis_bus(&self) -> Option<&str> {
+        match &self.screen {
+            Screen::X11 { .. } => None,
+            Screen::Wayland(kwin) => Some(&kwin.bus_address),
+        }
+    }
+
+    /// The display or socket, for logs.
+    pub fn describe(&self) -> String {
+        match &self.screen {
+            Screen::X11 { xvfb, .. } => format!("X11 {}", xvfb.display),
+            Screen::Wayland(kwin) => format!("Wayland {}", kwin.socket),
         }
     }
 
@@ -393,7 +475,151 @@ impl Desktop {
         if let Some(pages) = self.pages.take() {
             pages.task.abort();
         }
-        self.xvfb.stop().await;
+        self.screen.stop().await;
+    }
+}
+
+/// A nested KWin on a virtual output, on a D-Bus session daemon of its own.
+///
+/// KWin registers its global shortcuts on the session bus it starts on; on the desktop's own
+/// bus, a nested KWin that exits marks the desktop's shortcuts inactive. Its own daemon also
+/// keeps its EIS interface away from other programs on the desktop's bus.
+struct NestedKwin {
+    dbus: Group,
+    kwin: Group,
+    bus_address: String,
+    socket: String,
+    runtime_dir: PathBuf,
+}
+
+impl NestedKwin {
+    async fn start(width: u16, height: u16, run_dir: &Path) -> Result<Self> {
+        let runtime_dir = PathBuf::from(
+            std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?,
+        );
+        let mut dbus = spawn_dbus_daemon()?;
+        let bus_address = match read_first_line(&mut dbus, "dbus-daemon").await {
+            Ok(address) => address,
+            Err(err) => {
+                dbus.stop().await;
+                return Err(err);
+            }
+        };
+        let socket = format!("realin-{}-{}", std::process::id(), free_port()?);
+        let log = std::fs::File::create(run_dir.join("kwin.log"))?;
+        let child = Command::new("kwin_wayland")
+            .args([
+                "--virtual",
+                "--no-lockscreen",
+                "--no-global-shortcuts",
+                "--no-kactivities",
+            ])
+            .arg("--socket")
+            .arg(&socket)
+            .arg("--width")
+            .arg(width.to_string())
+            .arg("--height")
+            .arg(height.to_string())
+            .env("DBUS_SESSION_BUS_ADDRESS", &bus_address)
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("WAYLAND_SOCKET")
+            .env_remove("DISPLAY")
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(log))
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn();
+        let child = match child {
+            Ok(child) => child,
+            Err(err) => {
+                dbus.stop().await;
+                return Err(anyhow::Error::new(err)
+                    .context("cannot start kwin_wayland; is KWin installed?"));
+            }
+        };
+        let mut kwin = Self {
+            dbus,
+            kwin: Group {
+                child,
+                name: "kwin_wayland",
+            },
+            bus_address,
+            socket,
+            runtime_dir,
+        };
+        if let Err(err) = kwin.wait_ready().await {
+            kwin.stop().await;
+            return Err(err);
+        }
+        Ok(kwin)
+    }
+
+    /// Wait until the Wayland socket exists and KWin has its name on the bus.
+    async fn wait_ready(&mut self) -> Result<()> {
+        let socket = self.runtime_dir.join(&self.socket);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            if socket.exists() {
+                let bus = zbus::connection::Builder::address(self.bus_address.as_str())
+                    .build()
+                    .await?;
+                let reply = bus
+                    .call_method(
+                        Some("org.freedesktop.DBus"),
+                        "/org/freedesktop/DBus",
+                        Some("org.freedesktop.DBus"),
+                        "NameHasOwner",
+                        &("org.kde.KWin",),
+                    )
+                    .await?;
+                if reply.body().deserialize::<bool>()? {
+                    return Ok(());
+                }
+            }
+            if self.kwin.child.try_wait()?.is_some() {
+                bail!("kwin_wayland exited during startup; see kwin.log in the run folder");
+            }
+            if tokio::time::Instant::now() > deadline {
+                bail!("kwin_wayland did not come up within 20 s");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn stop(&mut self) {
+        self.kwin.stop().await;
+        self.dbus.stop().await;
+        for name in [self.socket.clone(), format!("{}.lock", self.socket)] {
+            let _ = std::fs::remove_file(self.runtime_dir.join(name));
+        }
+    }
+}
+
+fn spawn_dbus_daemon() -> Result<Group> {
+    let child = Command::new("dbus-daemon")
+        .args(["--session", "--nofork", "--nopidfile", "--print-address=1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .context("cannot start dbus-daemon; is D-Bus installed?")?;
+    Ok(Group {
+        child,
+        name: "dbus-daemon",
+    })
+}
+
+/// The first line a child writes to stdout, within 10 s.
+async fn read_first_line(group: &mut Group, what: &str) -> Result<String> {
+    let stdout = group.child.stdout.take().context("no stdout")?;
+    let line = tokio::time::timeout(Duration::from_secs(10), async {
+        BufReader::new(stdout).lines().next_line().await
+    })
+    .await;
+    match line {
+        Ok(Ok(Some(line))) if !line.trim().is_empty() => Ok(line.trim().to_owned()),
+        _ => bail!("{what} did not report its address or display"),
     }
 }
 
@@ -404,7 +630,7 @@ struct Xvfb {
 
 impl Xvfb {
     async fn start(width: u16, height: u16, authority: &Path) -> Result<Self> {
-        let mut child = Command::new("Xvfb")
+        let child = Command::new("Xvfb")
             .args(["-displayfd", "1", "-screen", "0"])
             .arg(format!("{width}x{height}x24"))
             .args(["-nolisten", "tcp", "+extension", "XTEST", "-auth"])
@@ -415,23 +641,18 @@ impl Xvfb {
             .kill_on_drop(true)
             .spawn()
             .context("cannot start Xvfb; is it installed?")?;
-        let stdout = child.stdout.take().context("Xvfb stdout")?;
         let mut group = Group {
             child,
             name: "Xvfb",
         };
-        let line = tokio::time::timeout(Duration::from_secs(10), async {
-            BufReader::new(stdout).lines().next_line().await
-        })
-        .await;
-        match line {
-            Ok(Ok(Some(n))) if !n.trim().is_empty() => Ok(Self {
+        match read_first_line(&mut group, "Xvfb").await {
+            Ok(n) => Ok(Self {
                 group,
-                display: format!(":{}", n.trim()),
+                display: format!(":{n}"),
             }),
-            _ => {
+            Err(err) => {
                 group.stop().await;
-                bail!("Xvfb did not report a display number")
+                Err(err)
             }
         }
     }
@@ -448,18 +669,36 @@ struct Chrome {
 impl Chrome {
     async fn start(
         opts: &DesktopOptions<'_>,
-        display: &str,
-        authority: &Path,
+        screen: &Screen,
         port: u16,
         url: &str,
     ) -> Result<Self> {
         let profile = opts.run_dir.join("profile");
         let log = std::fs::File::create(opts.run_dir.join("chrome.log"))?;
-        let child = Command::new(opts.chrome)
+        let mut command = Command::new(opts.chrome);
+        command
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("WAYLAND_SOCKET")
+            .env_remove("DISPLAY")
+            .env_remove("XDG_SESSION_TYPE");
+        match screen {
+            Screen::X11 { xvfb, .. } => {
+                command
+                    .arg("--ozone-platform=x11")
+                    .env("DISPLAY", &xvfb.display)
+                    .env("XAUTHORITY", opts.run_dir.join("xauthority"));
+            }
+            Screen::Wayland(kwin) => {
+                command
+                    .arg("--ozone-platform=wayland")
+                    .env("WAYLAND_DISPLAY", &kwin.socket)
+                    .env("DBUS_SESSION_BUS_ADDRESS", &kwin.bus_address);
+            }
+        }
+        let child = command
             .arg(format!("--remote-debugging-port={port}"))
             .arg(format!("--user-data-dir={}", profile.display()))
             .args([
-                "--ozone-platform=x11",
                 "--no-first-run",
                 "--no-default-browser-check",
                 "--disable-gpu",
@@ -470,10 +709,6 @@ impl Chrome {
             ])
             .arg(format!("--window-size={},{}", opts.width, opts.height))
             .arg(url)
-            .env("DISPLAY", display)
-            .env("XAUTHORITY", authority)
-            .env_remove("WAYLAND_DISPLAY")
-            .env_remove("XDG_SESSION_TYPE")
             .stdout(Stdio::null())
             .stderr(Stdio::from(log))
             .process_group(0)

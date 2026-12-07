@@ -6,7 +6,7 @@ import path from "node:path";
 import { resolveBinary, resolveBombadil } from "./binary.js";
 import { RealinError } from "./errors.js";
 import { runToEnd } from "./spawn.js";
-import type { InputMode, RunOutcome, TimeLimit } from "./types.js";
+import { INPUT_MODES, type InputMode, type RunOutcome, type TimeLimit } from "./types.js";
 
 /** One Bombadil run with real or CDP pointer input. */
 export interface RunOptions {
@@ -73,7 +73,7 @@ function isRunOutcome(value: unknown): value is RunOutcome {
   const v = value as Record<string, unknown>;
   return (
     typeof v.runDir === "string" &&
-    (v.input === "x11" || v.input === "cdp") &&
+    INPUT_MODES.includes(v.input as InputMode) &&
     typeof v.exitCode === "number" &&
     typeof v.summary === "object" &&
     v.summary !== null
@@ -81,8 +81,9 @@ function isRunOutcome(value: unknown): value is RunOutcome {
 }
 
 /**
- * Run one Bombadil test on headed Chrome in a private Xvfb display, with mouse input
- * through the X server (`x11`) or over CDP (`cdp`).
+ * Run one Bombadil test on headed Chrome, with mouse and key input through the X server on a
+ * private Xvfb display (`x11`), through a nested KWin's EIS interface (`wayland`), or over CDP
+ * on Xvfb (`cdp`).
  *
  * Resolves with the run's outcome whatever Bombadil found; `exitCode` is 0 when no property
  * was violated. Rejects with a {@link RealinError} when the harness could not run the test.

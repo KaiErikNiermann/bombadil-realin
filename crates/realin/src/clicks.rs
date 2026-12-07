@@ -16,7 +16,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::harness::{Desktop, DesktopOptions, check_run_dir_unused};
+use crate::harness::{Desktop, DesktopOptions, DisplayServer, check_run_dir_unused};
 use crate::translate::{ScreenPoint, Step};
 use crate::xinput::{Pointer, XTestPointer};
 
@@ -193,6 +193,7 @@ pub async fn measure(opts: &ClickOptions) -> Result<ClickReport> {
         chrome: &opts.chrome,
         serve: Some(&pages),
         start_url: Some("clicks.html"),
+        server: DisplayServer::Xvfb,
     })
     .await?;
     let result = sweep(&desktop, opts).await;
@@ -222,7 +223,10 @@ async fn sweep(desktop: &Desktop, opts: &ClickOptions) -> Result<Vec<Outcome>> {
     })
     .await
     .context("the click page did not load")?;
-    let pointer = XTestPointer::connect(&desktop.display, Some(&desktop.cookie))?;
+    let display = desktop
+        .display()
+        .context("the clicks desktop runs on Xvfb")?;
+    let pointer = XTestPointer::connect(display, desktop.cookie())?;
     let mut session = Session {
         pointer,
         log,

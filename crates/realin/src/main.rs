@@ -134,10 +134,13 @@ struct ProxyArgs {
     /// The X display Chrome runs on, such as :3; required with --input x11.
     #[arg(long, value_parser = parse_display)]
     display: Option<String>,
+    /// D-Bus address of the session bus a KWin compositor runs on; required with --input wayland.
+    #[arg(long)]
+    eis_bus: Option<String>,
     /// Address to listen on; must be a loopback address.
     #[arg(long, default_value = "127.0.0.1:0")]
     listen: SocketAddr,
-    /// Append one JSON line per CDP mouse event to this file.
+    /// Append one JSON line per CDP input event to this file.
     #[arg(long)]
     event_log: Option<PathBuf>,
 }
@@ -307,6 +310,33 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
     Ok(ExitCode::from(u8::try_from(outcome.exit_code).unwrap_or(1)))
 }
 
+/// Refuse a route without what it needs; returns warnings for options the route ignores.
+fn check_proxy_args(args: &ProxyArgs) -> Result<Vec<String>> {
+    match args.input {
+        InputMode::X11 if args.display.is_none() => {
+            bail!("--input x11 needs --display, the X display Chrome runs on")
+        }
+        InputMode::Wayland if args.eis_bus.is_none() => {
+            bail!("--input wayland needs --eis-bus, the D-Bus address of KWin's session bus")
+        }
+        _ => {}
+    }
+    let mut warnings = Vec::new();
+    if args.input != InputMode::X11 && args.display.is_some() {
+        warnings.push(format!(
+            "--display does nothing with --input {}",
+            args.input.as_str()
+        ));
+    }
+    if args.input != InputMode::Wayland && args.eis_bus.is_some() {
+        warnings.push(format!(
+            "--eis-bus does nothing with --input {}",
+            args.input.as_str()
+        ));
+    }
+    Ok(warnings)
+}
+
 async fn run_proxy(args: ProxyArgs) -> Result<ExitCode> {
     if !args.listen.ip().is_loopback() {
         bail!(
@@ -314,11 +344,8 @@ async fn run_proxy(args: ProxyArgs) -> Result<ExitCode> {
             args.listen
         );
     }
-    if args.input == InputMode::X11 && args.display.is_none() {
-        bail!("--input x11 needs --display, the X display Chrome runs on");
-    }
-    if args.input == InputMode::Cdp && args.display.is_some() {
-        warn!("--display does nothing with --input cdp");
+    for warning in check_proxy_args(&args)? {
+        warn!("{warning}");
     }
     let listener = tokio::net::TcpListener::bind(args.listen)
         .await
@@ -330,9 +357,11 @@ async fn run_proxy(args: ProxyArgs) -> Result<ExitCode> {
             display: args.display,
             event_log: args.event_log,
             cookie: None,
+            eis_bus: args.eis_bus,
         },
         listener,
-    )?;
+    )
+    .await?;
     // One JSON line on stdout says the proxy is ready and where; wrappers wait for it.
     let ready =
         serde_json::json!({ "event": "listening", "url": handle.url(), "input": args.input });
@@ -351,6 +380,35 @@ async fn run_proxy(args: ProxyArgs) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn proxy_args(input: InputMode, display: Option<&str>, eis_bus: Option<&str>) -> ProxyArgs {
+        ProxyArgs {
+            upstream: "127.0.0.1:9222".parse().unwrap(),
+            input,
+            display: display.map(str::to_owned),
+            eis_bus: eis_bus.map(str::to_owned),
+            listen: "127.0.0.1:0".parse().unwrap(),
+            event_log: None,
+        }
+    }
+
+    #[test]
+    fn proxy_routes_need_their_display_or_bus_and_ignored_options_are_named() {
+        let bus = Some("unix:path=/b");
+        let err = check_proxy_args(&proxy_args(InputMode::Wayland, None, None)).unwrap_err();
+        assert!(err.to_string().contains("--eis-bus"), "{err}");
+        let err = check_proxy_args(&proxy_args(InputMode::X11, None, bus)).unwrap_err();
+        assert!(err.to_string().contains("--display"), "{err}");
+        let warnings = check_proxy_args(&proxy_args(InputMode::Wayland, Some(":3"), bus)).unwrap();
+        assert_eq!(warnings, ["--display does nothing with --input wayland"]);
+        let warnings = check_proxy_args(&proxy_args(InputMode::Cdp, None, bus)).unwrap();
+        assert_eq!(warnings, ["--eis-bus does nothing with --input cdp"]);
+        // A sensible combination passes without a word.
+        let quiet = check_proxy_args(&proxy_args(InputMode::Wayland, None, bus)).unwrap();
+        assert_eq!(quiet, [] as [String; 0]);
+        let quiet = check_proxy_args(&proxy_args(InputMode::X11, Some(":3"), None)).unwrap();
+        assert_eq!(quiet, [] as [String; 0]);
+    }
 
     #[test]
     fn default_run_names_carry_the_process_and_survive_a_clock_set_to_the_epoch() {

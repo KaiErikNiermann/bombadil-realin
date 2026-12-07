@@ -1,5 +1,6 @@
-/** How mouse and key events reach the browser: over CDP unchanged, or through the X server. */
-export type InputMode = "cdp" | "x11";
+/** How mouse and key events reach the browser: over CDP unchanged, through the X server, or through a nested KWin. */
+export const INPUT_MODES = ["cdp", "x11", "wayland"] as const;
+export type InputMode = (typeof INPUT_MODES)[number];
 
 /** A Bombadil time limit: a positive whole number with a unit, such as `90s` or `5m`. */
 export type TimeLimit = `${number}${"s" | "m" | "h" | "d"}`;
@@ -7,7 +8,7 @@ export type TimeLimit = `${number}${"s" | "m" | "h" | "d"}`;
 /** One run folder's summary, as `realin report --json` writes it. */
 export interface RunSummary {
   readonly name: string;
-  /** `cdp` or `x11`, or `null` if the proxy logged no mouse event. */
+  /** `cdp`, `x11` or `wayland`, or `null` if the proxy logged no input event. */
   readonly input: InputMode | null;
   /** Actions by the verb Bombadil's log prints (`Clicking`, `Double-clicking`, ...). */
   readonly actions: Readonly<Record<string, number>>;

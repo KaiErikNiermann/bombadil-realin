@@ -44,6 +44,12 @@ describe("buildProxyArguments", () => {
       "proxy", "--upstream", "127.0.0.1:9222", "--input", "x11", "--display", ":3",
     ]);
   });
+
+  it("passes the compositor's bus for wayland", () => {
+    expect(buildProxyArguments({ upstream: "127.0.0.1:9222", input: "wayland", eisBus: "unix:path=/run/b" })).toEqual([
+      "proxy", "--upstream", "127.0.0.1:9222", "--input", "wayland", "--eis-bus", "unix:path=/run/b",
+    ]);
+  });
 });
 
 describe("resolveBinary", () => {

@@ -13,6 +13,8 @@ export interface ProxyOptions {
   readonly input?: InputMode;
   /** The X display Chrome runs on, such as `:3`; required for `x11`. */
   readonly display?: string;
+  /** The D-Bus address of the session bus a KWin compositor runs on; required for `wayland`. */
+  readonly eisBus?: string;
   /** Loopback address to listen on (default `127.0.0.1:0`, any free port). */
   readonly listen?: string;
   /** Append one JSON line per CDP input event to this file. */
@@ -34,6 +36,7 @@ export interface ProxyHandle {
 export function buildProxyArguments(options: ProxyOptions): string[] {
   const args = ["proxy", "--upstream", options.upstream, "--input", options.input ?? "x11"];
   if (options.display !== undefined) args.push("--display", options.display);
+  if (options.eisBus !== undefined) args.push("--eis-bus", options.eisBus);
   if (options.listen !== undefined) args.push("--listen", options.listen);
   if (options.eventLog !== undefined) args.push("--event-log", options.eventLog);
   return args;
@@ -52,7 +55,8 @@ function listeningUrl(line: string): string | undefined {
 
 /**
  * Start the proxy and resolve once it listens. Point a CDP client at `handle.url`, and its
- * mouse and key events reach Chrome through the X server (`x11`) or unchanged (`cdp`).
+ * mouse and key events reach Chrome through the X server (`x11`), through a KWin compositor's
+ * EIS interface (`wayland`) or unchanged (`cdp`).
  */
 export async function startProxy(options: ProxyOptions): Promise<ProxyHandle> {
   const child = spawn(resolveBinary(options.env), buildProxyArguments(options), {

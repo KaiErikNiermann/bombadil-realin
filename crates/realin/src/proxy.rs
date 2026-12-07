@@ -35,6 +35,7 @@ use tokio_tungstenite::tungstenite::Message as UpMessage;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tracing::{info, warn};
 
+use crate::eis::EisPointer;
 use crate::keys::{KeyEventParams, KeyTranslation, TextPiece, translate_key, translate_text};
 use crate::translate::{DomEvent, MouseEventParams, ScreenPoint, Step, Translation, translate};
 use crate::xinput::{Pointer, XCookie, XTestPointer};
@@ -47,6 +48,8 @@ pub enum InputMode {
     Cdp,
     /// Carried out as XTest pointer and key events on Chrome's X display.
     X11,
+    /// Carried out as EIS (libei) device events in the Wayland compositor Chrome runs in.
+    Wayland,
 }
 
 impl InputMode {
@@ -55,6 +58,7 @@ impl InputMode {
         match self {
             Self::Cdp => "cdp",
             Self::X11 => "x11",
+            Self::Wayland => "wayland",
         }
     }
 }
@@ -71,6 +75,8 @@ pub struct ProxyConfig {
     pub event_log: Option<PathBuf>,
     /// The display's auth cookie; without one, the usual `XAUTHORITY` lookup applies.
     pub cookie: Option<XCookie>,
+    /// The D-Bus address of the compositor's session bus; required in [`InputMode::Wayland`].
+    pub eis_bus: Option<String>,
 }
 
 /// Installed in every document of every page session the proxy injects into. It counts
@@ -169,12 +175,14 @@ impl ProxyHandle {
     }
 }
 
-/// Start the proxy on `listener`, connecting to the X display when the mode needs it.
+/// Start the proxy on `listener`, connecting to the X display or the compositor when the mode
+/// needs it.
 ///
 /// # Errors
 ///
-/// [`InputMode::X11`] without a display, or a display that cannot be opened.
-pub fn start(config: ProxyConfig, listener: TcpListener) -> Result<ProxyHandle> {
+/// [`InputMode::X11`] without a display, [`InputMode::Wayland`] without a bus address, or a
+/// display or compositor that cannot be reached.
+pub async fn start(config: ProxyConfig, listener: TcpListener) -> Result<ProxyHandle> {
     let pointer: Option<Box<dyn Pointer>> = match config.mode {
         InputMode::Cdp => None,
         InputMode::X11 => {
@@ -186,6 +194,13 @@ pub fn start(config: ProxyConfig, listener: TcpListener) -> Result<ProxyHandle> 
                 display,
                 config.cookie.as_ref(),
             )?))
+        }
+        InputMode::Wayland => {
+            let bus = config
+                .eis_bus
+                .as_deref()
+                .context("wayland input mode needs the compositor's D-Bus address")?;
+            Some(Box::new(EisPointer::connect(bus).await?))
         }
     };
     start_with_pointer(config, listener, pointer)
@@ -201,8 +216,8 @@ pub fn start_with_pointer(
     listener: TcpListener,
     pointer: Option<Box<dyn Pointer>>,
 ) -> Result<ProxyHandle> {
-    if config.mode == InputMode::X11 && pointer.is_none() {
-        bail!("x11 input mode needs a pointer");
+    if config.mode != InputMode::Cdp && pointer.is_none() {
+        bail!("{} input mode needs a pointer", config.mode.as_str());
     }
     let addr = listener.local_addr()?;
     let shared = Arc::new(Shared {
@@ -854,9 +869,11 @@ mod tests {
                 display: None,
                 event_log: None,
                 cookie: None,
+                eis_bus: None,
             },
             TcpListener::bind("127.0.0.1:0").await.unwrap(),
         )
+        .await
         .unwrap();
         let started = std::time::Instant::now();
         let resp = reqwest::get(format!("{}/json/version", proxy.url()))
