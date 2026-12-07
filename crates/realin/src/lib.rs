@@ -5,10 +5,12 @@
 //! - [`translate`]: the pure mapping from CDP mouse events to pointer steps.
 //! - [`harness`]: Xvfb, headed Chrome, a page server and Bombadil for one run.
 //! - [`report`]: summaries of run folders.
+//! - [`events`]: a run's input events, each with the Bombadil action it belongs to.
 
 pub mod clicks;
 pub mod doctor;
 pub mod eis;
+pub mod events;
 pub mod harness;
 pub mod health;
 pub mod keys;

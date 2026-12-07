@@ -29,7 +29,7 @@ use realin::clicks::{self, ClickOptions};
 use realin::harness::{self, RunOptions};
 use realin::options::{SHORT_TIME_LIMIT, TimeLimit, parse_display, parse_viewport_side};
 use realin::proxy::{self, InputMode, ProxyConfig};
-use realin::report;
+use realin::{events, report};
 use tracing::warn;
 
 /// Exit code when the harness itself failed (Bombadil's own codes pass through otherwise).
@@ -58,6 +58,8 @@ enum Command {
     Proxy(ProxyArgs),
     /// Summarise run folders.
     Report(ReportArgs),
+    /// List a run's input events, each with the Bombadil action it belongs to.
+    Events(EventsArgs),
     /// Measure when Chrome counts two X11 presses as one multi-click (gap and distance).
     Clicks(ClicksArgs),
     /// Check what each input route needs and start each route for a moment; exits 1 when a route is not ready.
@@ -179,6 +181,24 @@ struct ReportArgs {
     json: bool,
 }
 
+#[derive(Args)]
+struct EventsArgs {
+    /// Run folder.
+    run: PathBuf,
+    /// Output format: a table, CSV, a JSON object with the actions and events, or one JSON
+    /// object per event.
+    #[arg(long, value_enum, default_value_t = EventsFormat::Table)]
+    format: EventsFormat,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum EventsFormat {
+    Table,
+    Csv,
+    Json,
+    Jsonl,
+}
+
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
@@ -220,6 +240,10 @@ async fn dispatch(command: Command) -> Result<ExitCode> {
         Command::Proxy(args) => run_proxy(args).await,
         Command::Clicks(args) => clicks(args).await,
         Command::Doctor(args) => doctor(args).await,
+        Command::Events(args) => {
+            print_events(&args)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Report(args) => {
             let summaries = args
                 .runs
@@ -234,6 +258,52 @@ async fn dispatch(command: Command) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+/// Say when a run's events were matched to its actions by time rather than by its action lines.
+fn warn_if_estimated(run: &std::path::Path, attribution: events::Attribution) {
+    if attribution == events::Attribution::Estimated {
+        tracing::warn!(
+            "{} has no action lines (it is from an older realin), so events were matched to \
+             actions by time",
+            run.display()
+        );
+    }
+}
+
+fn print_events(args: &EventsArgs) -> Result<()> {
+    let run = events::load(&args.run)?;
+    warn_if_estimated(&args.run, run.attribution);
+    let mut out = std::io::stdout().lock();
+    match args.format {
+        EventsFormat::Json => serde_json::to_writer(&mut out, &run)?,
+        EventsFormat::Jsonl => {
+            for event in &run.events {
+                serde_json::to_writer(&mut out, event)?;
+                writeln!(out)?;
+            }
+        }
+        EventsFormat::Csv => {
+            let mut csv = csv::Writer::from_writer(out);
+            csv.write_record(events::columns())?;
+            for event in &run.events {
+                csv.write_record(events::row(event, &run.actions))?;
+            }
+            csv.flush()?;
+        }
+        EventsFormat::Table => {
+            let mut table = comfy_table::Table::new();
+            table
+                .load_style(comfy_table::presets::UTF8_FULL_CONDENSED)
+                .set_content_arrangement(comfy_table::ContentArrangement::Dynamic)
+                .set_header(events::columns());
+            for event in &run.events {
+                table.add_row(events::row(event, &run.actions));
+            }
+            writeln!(out, "{table}")?;
+        }
+    }
+    Ok(())
 }
 
 async fn doctor(args: DoctorArgs) -> Result<ExitCode> {

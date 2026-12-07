@@ -15,8 +15,15 @@ ignore = []
 [licenses]
 confidence-threshold = 0.9
 # Unicode-3.0: the icu_* crates, unicode-ident and their helpers (through url); BSD-3-Clause:
-# matchit, axum's router.
-allow = ["MIT", "Apache-2.0", "Unicode-3.0", "BSD-3-Clause"]
+# matchit, axum's router; BSD-2-Clause: zstd-sys, through bombadil-trace.
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "BSD-3-Clause", "BSD-2-Clause"]
+
+# bombadil-trace's manifest names no licence; Bombadil's repository is MIT (its LICENCE file at
+# the v0.8.1 tag).
+[[licenses.clarify]]
+crate = "bombadil-trace"
+expression = "MIT"
+license-files = []
 
 [bans]
 multiple-versions = "warn"
@@ -25,3 +32,6 @@ wildcards = "deny"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# bombadil-trace (the reader for Bombadil's trace.bin) is not on crates.io; it is pinned to a
+# release tag in crates/realin/Cargo.toml.
+allow-git = ["https://github.com/antithesishq/bombadil"]
