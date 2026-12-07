@@ -1,0 +1,15 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema-jsonc.json",
+  "workspaces": {
+    ".": {
+      // Bombadil loads the example specs by path; they import @antithesishq/bombadil.
+      "entry": ["examples/specs/*.ts"]
+    },
+    "packages/bombadil-realin": {
+      // The package's `realin` command (package.json "bin").
+      "entry": ["src/index.ts", "src/bin.ts"]
+    }
+  },
+  // Run as a command by `just check-dupes`, never imported.
+  "ignoreDependencies": ["jscpd"]
+}

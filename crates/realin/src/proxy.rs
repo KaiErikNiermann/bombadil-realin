@@ -349,8 +349,14 @@ async fn bridge(shared: Arc<Shared>, down: WebSocket, url: &str) -> Result<()> {
         .with_context(|| format!("cannot connect to {url}"))?;
     let (mut up_sink, mut up_stream) = up.split();
     let (mut down_sink, mut down_stream) = down.split();
+    // Unbounded on purpose: a message waits here only while the local Bombadil or Chrome on
+    // the other side stops reading. A bounded queue would block the browser reader when the
+    // down queue is full, so the replies the input worker waits for would stop arriving.
+    // nosemgrep: rcp-unbounded-channel
     let (up_tx, mut up_rx) = mpsc::unbounded_channel::<String>();
+    // nosemgrep: rcp-unbounded-channel
     let (down_tx, mut down_rx) = mpsc::unbounded_channel::<String>();
+    // nosemgrep: rcp-unbounded-channel
     let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Value>();
     let link = Arc::new(Link {
         shared,
