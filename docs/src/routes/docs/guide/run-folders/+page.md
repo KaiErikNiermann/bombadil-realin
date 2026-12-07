@@ -16,9 +16,28 @@ Every run gets a folder of its own under the runs folder (`--runs-dir`, `runsDir
 | `input.jsonl` | Every CDP mouse, key and text event Bombadil sent, one JSON line each, with how it was carried out and, on the `x11` and `wayland` routes, how long the page took to see it |
 | `page-events.jsonl` | What pages posted to the event sink (below) |
 | `chrome.log` | Chrome's standard error |
+| `xvfb.log` | Xvfb's standard error (`x11` and `cdp` routes) |
+| `kwin.log`, `dbus.log` | The nested KWin's and its D-Bus daemon's standard error (`wayland` route) |
 | `xauthority` | The display's cookie (`x11` and `cdp` routes), readable only by its owner |
 | `profile/` | Chrome's profile for the run |
-| `run.json` | The outcome: route, URL, specification, Bombadil's exit code, duration and the summary |
+| `run.json` | The outcome: route, URL, specification, Bombadil's exit code, duration, the summary, `failed` and `problems` (below) |
+
+## Problems
+
+Besides the test's own result, a run can go wrong in ways that make that result worthless: Chrome crashes, the display server exits, real input cannot be carried out, or Bombadil makes no actions at all. realin watches for these and lists each one in `run.json` under `problems`, with its `source`, a `message`, whether it is `fatal`, when it was first seen (`atS`, seconds into the run), how often (`count`) and the `log` that says more. The same messages are printed on standard error at the end of the run.
+
+| Problem | Source | Fatal |
+| --- | --- | --- |
+| Chrome, Xvfb, KWin or its D-Bus daemon exits during the run, with its exit code or signal and the last lines of its log | `chrome`, `xvfb`, `kwin`, `dbus` | yes |
+| The page server or the proxy stops during the run | `pages`, `proxy` | yes |
+| An event cannot be carried out on the `x11` or `wayland` route (the connection to the X server or the compositor failed), so it goes to Chrome over CDP instead; its line in `input.jsonl` has `error` and `fell_back` | `input` | yes |
+| Bombadil is killed by a signal, such as `SIGSEGV` | `bombadil` | yes |
+| Bombadil makes no actions, so the run tested nothing | `bombadil` | no |
+| Injected events that the page did not see in time (`undelivered` in the summary) | `input` | no |
+| A mouse event with no equivalent on the route, such as an unsupported button, goes to Chrome over CDP | `input` | no |
+| The connection between Bombadil and Chrome breaks | `proxy` | no |
+
+When a fatal problem is seen while Bombadil runs, realin stops Bombadil (SIGTERM, then SIGKILL after 5 s), adds a note that it did, and sets `failed`. `realin run` then exits 3 whatever Bombadil returned, and `run()` in the TypeScript package rejects with a `RealinError` whose `outcome` holds the run. `exitCode` stays Bombadil's own code, which is 128 plus the signal's number when a signal ended Bombadil (143 after SIGTERM). A dependency that fails before the run starts (Xvfb, KWin, dbus or Chrome exiting at start-up) makes `realin run` exit 3 at once with the same kind of message, without a `run.json`.
 
 ## The event sink
 
@@ -53,6 +72,7 @@ import { report } from 'bombadil-realin';
 const [summary] = await report(['realin-runs/demo-x11']);
 console.log(summary?.clickDetails); // clicks by event.detail, from pages that post to the sink
 console.log(summary?.undelivered); // injected events the page did not see in time
+console.log(summary?.fellBack); // events that went to Chrome over CDP because injection failed
 ```
 
 | Field | Meaning |
@@ -63,6 +83,7 @@ console.log(summary?.undelivered); // injected events the page did not see in ti
 | `clickDetails` | `click` events the page posted, by `event.detail` |
 | `dblclicks` | `dblclick` events the page posted |
 | `undelivered` | Injected events the page did not report seeing within the proxy's wait |
+| `fellBack` | Events that could not be carried out on the route and went to Chrome over CDP instead |
 
 A non-zero `undelivered` means the page did not see an event the proxy carried out, for example because it was covered or the page was navigating; every measured run on these pages had 0. During a native drag (selected text or a `draggable` element dragged), Chrome sends the page no pointer events until the drag ends: a move counts as seen when it arrives as `dragover`, and the release when it arrives as `dragend`. Before realin counted those, each move of such a drag waited out the proxy's 2 s and was reported undelivered.
 

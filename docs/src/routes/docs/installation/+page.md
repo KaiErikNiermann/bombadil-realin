@@ -83,4 +83,16 @@ just build    # the realin binary, linked into the package, and the package
 pnpm add -D ../bombadil-realin/packages/bombadil-realin @antithesishq/bombadil
 ```
 
+## Checking the setup
+
+`realin doctor` finds each program a route needs, reads its version, compares it with the table above, and then starts each route's display, Chrome and input backend for a moment, as a run would:
+
+```bash
+pnpm exec realin doctor                 # all three routes
+pnpm exec realin doctor --input x11     # one route
+pnpm exec realin doctor --no-live       # only look for the programs
+```
+
+It ends with one line per route, `ready` or `not ready` with the checks that failed, and exits 1 when a route is not ready ([`realin doctor`](/docs/guide/command-line#realin-doctor)).
+
 The [Quickstart](/docs/quickstart) runs a first test; [Compatibility](/docs/compatibility) lists what each route depends on and what is known not to work.

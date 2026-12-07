@@ -47,6 +47,26 @@ realin report [--json] <RUNS>...
 
 Summarises run folders as a table, or as a JSON array with `--json` ([Run folders and reports](/docs/guide/run-folders)).
 
+## realin doctor
+
+```text
+realin doctor [--input x11|wayland|cdp]... [--no-live] [--chrome PATH] [--bombadil PATH] [--json]
+```
+
+Checks what each input route needs, then starts each route for a moment, and prints one row per check and whether each route is ready. Without `--input` it checks all three routes.
+
+| Check | Routes | Fails when |
+| --- | --- | --- |
+| `chrome` | all | no Chrome is found (as `realin run` looks for it), or `--version` does not run |
+| `bombadil` | all | no Bombadil is found, `--version` does not run, or it is older than 0.8; a version after 0.8 is a warning, since realin was written against 0.8 |
+| `xvfb` | `x11`, `cdp` | `Xvfb` is not on `PATH` (Xvfb has no version option, so only the probe shows it starts) |
+| `kwin` | `wayland` | `kwin_wayland` is not on `PATH`, does not run, or is older than 6.1, which has no EIS interface |
+| `dbus` | `wayland` | `dbus-daemon` is not on `PATH` or does not run |
+| `runtime-dir` | `wayland` | `XDG_RUNTIME_DIR` is unset, not a folder, or another user's; open permissions are a warning |
+| `probe:<route>` | that route | the display, Chrome or the input backend (XTest on Xvfb, EIS on a nested KWin) does not start within 60 s, started the way a run starts them |
+
+A probe runs in a folder under the temporary folder, which is removed when the probe passes and kept, with the logs a run folder would have, when it fails; its path is in the row. A probe whose route already failed a check is skipped. `--no-live` leaves out the probes. Each check is `ok`, `warn`, `fail` or `skip`, and a route is ready when none of its checks failed. `--json` prints the checks, the routes and `ready` as one JSON object. The exit code is 0 when every checked route is ready and 1 otherwise.
+
 ## realin clicks
 
 ```text
@@ -57,7 +77,7 @@ Measures within which gap and distance Chrome counts two X11 presses as one mult
 
 ## Logging, environment and exit codes
 
-Every command takes `--log` (`REALIN_LOG`), a log filter for realin's own messages on standard error, such as `info` (the default) or `realin=debug`.
+Every command takes `--log` (`REALIN_LOG`), a log filter for realin's own messages on standard error, such as `info` (the default) or `realin=debug`. At the end of a run, `realin run` also prints each of the run's [problems](/docs/guide/run-folders#problems) there, as `error:` when it is fatal and `warning:` when it is not.
 
 | Variable | Used for |
 | --- | --- |
@@ -69,7 +89,8 @@ Every command takes `--log` (`REALIN_LOG`), a log filter for realin's own messag
 | Exit code | Meaning |
 | --- | --- |
 | Bombadil's | `realin run` passes on Bombadil's exit code: 0 when no property was violated |
-| 3 | The harness failed: a display, Chrome or the proxy did not start, or Bombadil could not be run |
+| 1 | `realin doctor`: a checked route is not ready |
+| 3 | The harness failed: a display, Chrome or the proxy did not start, Bombadil could not be run, or a fatal problem during the run makes its result untrustworthy ([Problems](/docs/guide/run-folders#problems)) |
 | 64 | A value was refused, such as a time limit of `0s` or a display that is not local |
 
 The TypeScript package exports the last two as `EXIT_HARNESS` and `EXIT_USAGE`.
