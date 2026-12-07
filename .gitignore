@@ -2,8 +2,9 @@ LOG.md
 .env
 .remember/
 .scratch/
-node_modules
-__pycache__/
-*.pyc
 .artifacts/
 .upstream-issues/
+node_modules
+target/
+dist/
+packages/*/binaries/
