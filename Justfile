@@ -55,6 +55,29 @@ check-rust:
 build-ts:
     pnpm --filter bombadil-realin run build
 
+# Pack the npm package with the realin binary in it, into DEST (default: the artifacts folder)
+pack dest=(artifacts / "pack"): build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    link="{{ binary_link }}"
+    built="$(readlink -f "$link")"
+    # npm and pnpm drop a symlink from a tarball without a word, so the link `build` makes for
+    # development is swapped for the binary itself while packing, and put back afterwards.
+    trap 'ln -sfn "$built" "$link"' EXIT
+    cp --remove-destination "$built" "$link"
+    mkdir -p "{{ dest }}"
+    # npm, not the repository's pnpm 10: its pack writes the binary with mode 0644 (only `bin`
+    # entries keep their execute bits), so it would install as a file that cannot be run.
+    name="$(cd packages/bombadil-realin && env -u npm_config_virtual_store_dir -u npm_config_package_import_method npm pack --pack-destination "{{ dest }}" | tail -n 1)"
+    tarball="{{ dest }}/$name"
+    check="$(mktemp -d -p "{{ artifacts }}")"
+    tar xzf "$tarball" -C "$check"
+    # The binary must be in the tarball, executable as packed, and run.
+    test -x "$check/package/binaries/realin-linux-x64" || { echo "error: $tarball has no executable binary" >&2; exit 1; }
+    "$check/package/binaries/realin-linux-x64" --version
+    rm -rf "$check"
+    echo "$tarball"
+
 # Lint and type-check the package, its tests and the example specs
 check-ts:
     pnpm exec eslint .

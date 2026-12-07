@@ -24,7 +24,8 @@
     "binaries"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json"
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "for f in binaries/realin-linux-*; do if [ ! -f \"$f\" ] || [ -L \"$f\" ]; then echo \"bombadil-realin: binaries/ must hold the realin binary itself, not a link or nothing; pack with just pack\" >&2; exit 1; fi; done"
   },
   "peerDependencies": {
     "@antithesishq/bombadil": "^0.8.1"
