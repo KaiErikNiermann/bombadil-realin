@@ -95,5 +95,6 @@ Cargo's target folder, the npm package store and run folders go under `$REALIN_A
 - XTest injects at the X server, not at the kernel (evdev/uinput), so input-device properties such as pointer acceleration, pen pressure or touch are not covered. Mouse only: wheel and keys stay on CDP.
 - Chrome runs on Xvfb with no window manager, so window focus and stacking are not exercised.
 - `bombadil browser shrink` and `--reproduce` replay through whichever route the proxy is in. A replay through X11 depends on timing (click counting is time-based), so a reproduced trace may not fail again.
+- realin's own waits, timeouts and durations use a monotonic clock, and the wall clock only names run folders. Bombadil's `--time-limit` follows the wall clock, though: a clock step of +20 s during a 30 s run ended it after 10.5 s, and -20 s stretched it to 50.5 s (`just clock-step 20 30 hold`). Alternating ±5 s steps once a second changed nothing visible.
 - The proxy installs a small listener in each page (`window.__realinSeen`) to know when an injected event has arrived, and makes one pointer move per page session for calibration.
 - The npm package is not published; `just build` links the binary into `packages/bombadil-realin/binaries/` for local use.
