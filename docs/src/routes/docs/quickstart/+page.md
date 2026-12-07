@@ -17,7 +17,7 @@ This page runs one Bombadil specification through the `x11` route: a private Xvf
 pnpm exec realin run http://localhost:5173/ tests/app.bombadil.ts --time-limit 2m
 ```
 
-`realin run` starts Xvfb, Chrome and the proxy, runs `bombadil browser test-external` against them, and leaves a run folder under `realin-runs/`. It exits with Bombadil's code, so 0 means no property was violated. Replace `x11` with another route through `--input`: `--input cdp` runs the same harness with Bombadil's own CDP input, which is the comparison to make when a violation shows up only with real input.
+`realin run` starts Xvfb, Chrome and the proxy, runs `bombadil browser test-external` against them, and leaves a run folder under `realin-runs/`. It exits with Bombadil's code, so 0 means no property was violated. The route defaults to `x11`; `--input wayland` uses a nested KWin instead, and `--input cdp` runs the same harness with Bombadil's own CDP input, which is the comparison to make when a violation shows up only with real input.
 
 To test static pages without a dev server, serve a folder and give a path under it:
 
