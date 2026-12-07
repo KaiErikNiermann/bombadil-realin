@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Input probe</title>
+<style>
+  body { margin: 0; font: 16px system-ui, sans-serif; }
+  main { display: grid; grid-template-columns: repeat(3, 160px); gap: 24px; padding: 40px; }
+  button, #box { block-size: 64px; font: inherit; }
+  #box { background: #cde; display: grid; place-items: center; user-select: none; touch-action: none; }
+</style>
+</head>
+<body>
+<main>
+  <button id="a">A</button><button id="b">B</button><button id="c">C</button>
+  <button id="d">D</button><div id="box">drag</div><button id="e">E</button>
+</main>
+<script>
+  // Logs every mouse and pointer event the page receives (mousemove only counted) and ships
+  // the log to the harness, so runs with CDP input and with X11 input can be compared.
+  const queue = [];
+  let moves = 0;
+  const types = ["mouseover", "mouseout", "mousedown", "mouseup", "click", "dblclick", "auxclick",
+    "contextmenu", "pointerover", "pointerdown", "pointerup", "pointercancel"];
+  for (const type of types) {
+    document.addEventListener(type, (e) => {
+      queue.push({
+        type, target: e.target.id || e.target.tagName, detail: e.detail, button: e.button,
+        buttons: e.buttons, trusted: e.isTrusted, x: e.clientX, y: e.clientY, sx: e.screenX,
+        sy: e.screenY, pointerType: e.pointerType ?? null, pointerId: e.pointerId ?? null,
+        moves, t: Math.round(performance.now()),
+      });
+    }, { capture: true });
+  }
+  document.addEventListener("mousemove", () => moves++, { capture: true });
+  const box = document.getElementById("box");
+  box.addEventListener("pointerdown", (e) => box.setPointerCapture(e.pointerId));
+  const flush = () => {
+    if (queue.length) navigator.sendBeacon("/log", JSON.stringify({ page: "probe", events: queue.splice(0) }));
+  };
+  setInterval(flush, 250);
+  addEventListener("pagehide", flush);
+</script>
+</body>
+</html>
