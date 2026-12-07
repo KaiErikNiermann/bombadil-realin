@@ -1,0 +1,35 @@
+{
+  "name": "bombadil-realin",
+  "version": "0.1.0",
+  "description": "Run Bombadil tests with real X11 pointer input instead of Chrome DevTools Protocol input",
+  "license": "MIT",
+  "type": "module",
+  "os": [
+    "linux"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "realin": "./dist/bin.js"
+  },
+  "files": [
+    "dist",
+    "binaries"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "peerDependencies": {
+    "@antithesishq/bombadil": "^0.8.1"
+  },
+  "devDependencies": {
+    "@antithesishq/bombadil": "0.8.1"
+  }
+}

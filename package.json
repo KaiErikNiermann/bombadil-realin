@@ -1,8 +1,24 @@
 {
-  "name": "bombadil-realin",
+  "name": "bombadil-realin-workspace",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@10.32.1",
+  "scripts": {
+    "lint": "eslint .",
+    "typecheck": "tsc -p packages/bombadil-realin && tsc -p examples",
+    "test": "vitest run"
+  },
   "devDependencies": {
-    "@antithesishq/bombadil": "0.8.1"
+    "@antithesishq/bombadil": "0.8.1",
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.11",
+    "eslint": "^10.16.0",
+    "eslint-plugin-security": "^4.2.1",
+    "eslint-plugin-sonarjs": "^4.2.3",
+    "eslint-plugin-unicorn": "^80.0.0",
+    "globals": "^17.15.0",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
   }
 }
