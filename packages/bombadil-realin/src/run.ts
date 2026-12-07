@@ -75,6 +75,8 @@ function isRunOutcome(value: unknown): value is RunOutcome {
     typeof v.runDir === "string" &&
     INPUT_MODES.includes(v.input as InputMode) &&
     typeof v.exitCode === "number" &&
+    typeof v.failed === "boolean" &&
+    Array.isArray(v.problems) &&
     typeof v.summary === "object" &&
     v.summary !== null
   );
@@ -86,7 +88,10 @@ function isRunOutcome(value: unknown): value is RunOutcome {
  * on Xvfb (`cdp`).
  *
  * Resolves with the run's outcome whatever Bombadil found; `exitCode` is 0 when no property
- * was violated. Rejects with a {@link RealinError} when the harness could not run the test.
+ * was violated, and `problems` lists warnings such as a run that made no actions. Rejects with a
+ * {@link RealinError} when the harness could not run the test, or when a fatal problem (Chrome or
+ * the display exiting, input that could not be carried out) makes the result untrustworthy; the
+ * error's `outcome` then holds the run.
  */
 export async function run(options: RunOptions): Promise<RunOutcome> {
   const name = options.name ?? defaultName(options.url, options.input ?? "x11");
@@ -103,6 +108,10 @@ export async function run(options: RunOptions): Promise<RunOutcome> {
   const outcome: unknown = JSON.parse(await readFile(outcomeFile, "utf8"));
   if (!isRunOutcome(outcome)) {
     throw new RealinError(`${outcomeFile} does not hold a run outcome`, finished.code, finished.stderr);
+  }
+  if (outcome.failed) {
+    const fatal = outcome.problems.filter((p) => p.fatal).map((p) => p.message);
+    throw new RealinError(`the run failed: ${fatal.join("; ")}`, finished.code, "", outcome);
   }
   return outcome;
 }
