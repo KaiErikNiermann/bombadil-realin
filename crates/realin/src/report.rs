@@ -8,10 +8,14 @@ use anyhow::{Context, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+/// An action line of Bombadil 0.8.1's log: a built-in action's verb, as its `render.rs` prints
+/// it (both scroll directions count as `Scrolling`), or a custom action's `name(arguments)`.
 static ACTION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"^\d\d:\d\d\.\d+ (Clicking|Double-clicking|Dragging|Waiting|Typing|Pressing|Scrolling)",
-    )
+    Regex::new(concat!(
+        r"^\d\d:\d\d\.\d+ (?:(Going back|Going forward|Reloading page|Waiting|Double-clicking|",
+        r"Clicking|Typing|Pressing|Scrolling|Setting file input|Dragging|Setting viewport)",
+        r"|([A-Za-z_$][\w$]*)\()",
+    ))
     .expect("valid regex")
 });
 static VIOLATION: LazyLock<Regex> =
@@ -72,7 +76,14 @@ pub fn summarise(run_dir: &Path) -> Result<RunSummary> {
         std::fs::read_to_string(&log).with_context(|| format!("cannot read {}", log.display()))?;
     for line in log.lines() {
         if let Some(m) = ACTION.captures(line) {
-            *summary.actions.entry(m[1].to_owned()).or_default() += 1;
+            // A custom action runs in the page, so its input never passes through realin; the
+            // `()` marks it as one in the report.
+            let name = match (m.get(1), m.get(2)) {
+                (Some(verb), _) => verb.as_str().to_owned(),
+                (None, Some(custom)) => format!("{}()", custom.as_str()),
+                (None, None) => unreachable!("the regex matches one of its two groups"),
+            };
+            *summary.actions.entry(name).or_default() += 1;
         } else if let Some(m) = VIOLATION.captures(line) {
             *summary.violations.entry(m[1].to_owned()).or_default() += 1;
         }
@@ -159,6 +170,9 @@ mod tests {
             dir.path().join("bombadil.log"),
             "00:00.199 Double-clicking <li> (x: 200.0, y: 176.0)\n\
              00:00.275 Clicking <li> (x: 200.0, y: 176.0)\n\
+             00:00.290 Going back\n\
+             00:00.295 holdDrag(475, 352, 466, 692, 6, 400, false)\n\
+             00:00.300 settle()\n\
              \n\
              noUncaughtExceptions was violated:\n\
              00:00.310 Clicking <li> (x: 200.0, y: 120.0)\n",
@@ -180,7 +194,13 @@ mod tests {
         let s = summarise(dir.path()).unwrap();
         assert_eq!(
             s.actions,
-            BTreeMap::from([("Clicking".into(), 2), ("Double-clicking".into(), 1)])
+            BTreeMap::from([
+                ("Clicking".into(), 2),
+                ("Double-clicking".into(), 1),
+                ("Going back".into(), 1),
+                ("holdDrag()".into(), 1),
+                ("settle()".into(), 1),
+            ])
         );
         assert_eq!(
             s.violations,
