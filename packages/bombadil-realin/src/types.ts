@@ -1,4 +1,4 @@
-/** How mouse events reach the browser: over CDP unchanged, or through the X server. */
+/** How mouse and key events reach the browser: over CDP unchanged, or through the X server. */
 export type InputMode = "cdp" | "x11";
 
 /** A Bombadil time limit: a positive whole number with a unit, such as `90s` or `5m`. */

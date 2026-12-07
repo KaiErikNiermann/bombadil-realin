@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Key probe</title>
+<style>
+  body { margin: 0; font: 16px system-ui, sans-serif; }
+  main { display: grid; gap: 16px; padding: 40px; max-inline-size: 480px; }
+  input, textarea { font: inherit; }
+</style>
+</head>
+<body>
+<main>
+  <input id="field" autocomplete="off">
+  <textarea id="area" rows="4"></textarea>
+</main>
+<script>
+  // Logs every key and text-input event the page receives and ships the log to the harness,
+  // so runs with CDP input and with X11 input can be compared.
+  const queue = [];
+  const types = ["keydown", "keypress", "keyup", "beforeinput", "input"];
+  for (const type of types) {
+    document.addEventListener(type, (e) => {
+      queue.push({
+        type, target: e.target.id || e.target.tagName, trusted: e.isTrusted,
+        key: e.key ?? null, code: e.code ?? null, keyCode: e.keyCode ?? null,
+        repeat: e.repeat ?? null, shift: e.shiftKey ?? null,
+        inputType: e.inputType ?? null, data: e.data ?? null, composing: e.isComposing ?? null,
+        value: type === "input" ? e.target.value : undefined, t: Math.round(performance.now()),
+      });
+    }, { capture: true });
+  }
+  // Keep the text short so values stay readable in the log.
+  document.addEventListener("input", (e) => { if (e.target.value.length > 40) e.target.value = ""; });
+  const flush = () => {
+    if (queue.length) navigator.sendBeacon("/__realin/log", JSON.stringify({ page: "keys", events: queue.splice(0) }));
+  };
+  setInterval(flush, 250);
+  addEventListener("pagehide", flush);
+</script>
+</body>
+</html>

@@ -2,7 +2,7 @@
 
 Run [Bombadil](https://github.com/antithesishq/bombadil) tests with real X11 pointer input instead of Chrome DevTools Protocol (CDP) input.
 
-Bombadil clicks over CDP and states every click's count itself (`Click` is always count 1, `DoubleClick` count 2), so a page under test never sees the click counting a real mouse gets from the platform: no double click from two quick clicks, no triple click. This package runs Bombadil against headed Chrome on a private Xvfb display, through a CDP proxy that carries out Bombadil's mouse events as XTest events, so the X server and Chrome count clicks themselves. Specs, properties and traces stay as they are.
+Bombadil clicks and types over CDP and states every click's count itself (`Click` is always count 1, `DoubleClick` count 2), so a page under test never sees the click counting a real mouse gets from the platform: no double click from two quick clicks, no triple click. This package runs Bombadil against headed Chrome on a private Xvfb display, through a CDP proxy that carries out Bombadil's mouse and key events as XTest events, so the X server and Chrome count clicks and turn key presses into text themselves. Specs, properties and traces stay as they are.
 
 Linux only (x64 and arm64), with `Xvfb` (with the XTEST extension) and Chrome or Chromium installed. Bombadil is a peer dependency.
 
@@ -73,4 +73,4 @@ The package installs `realin`: `realin run URL SPEC [--input x11|cdp] [--time-li
 
 ## Limits
 
-XTest injects at the X server, not at the kernel, so device properties (acceleration, pressure, touch) are not covered. Wheel and keyboard events stay on CDP. Chrome runs without a window manager. A trace replayed through `x11` depends on timing, so it may not fail again.
+XTest injects at the X server, not at the kernel, so device properties (acceleration, pressure, touch) are not covered. Key presses and typed text go through XTest too; wheel events, key events with modifiers and characters the X keymap has no key for stay on CDP, and no input method runs. Chrome runs without a window manager. A trace replayed through `x11` depends on timing, so it may not fail again.

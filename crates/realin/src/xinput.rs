@@ -1,4 +1,4 @@
-//! Pointer input through the X server's XTest extension.
+//! Pointer and keyboard input through the X server's XTest extension.
 //!
 //! Events injected here enter the X server where a physical mouse's events would, so the
 //! browser receives them through its platform input path and decides click counts, hover
@@ -12,15 +12,17 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use x11rb::connection::{Connection as _, RequestConnection};
 use x11rb::protocol::xproto::{
-    BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, MOTION_NOTIFY_EVENT, Window,
+    BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, KEY_PRESS_EVENT,
+    KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT, Window,
 };
 use x11rb::protocol::xtest::{self, ConnectionExt as _};
 use x11rb::reexports::x11rb_protocol::parse_display::parse_display;
 use x11rb::rust_connection::{DefaultStream, RustConnection};
 
+use crate::keys::Keymap;
 use crate::translate::{ScreenPoint, Step};
 
-/// Something that carries out pointer steps.
+/// Something that carries out pointer and key steps.
 pub trait Pointer: Send {
     /// Carry out one step and return once the X server has processed it.
     ///
@@ -31,6 +33,8 @@ pub trait Pointer: Send {
 
     /// Where the pointer is, if a step has put it anywhere yet.
     fn position(&self) -> Option<ScreenPoint>;
+    /// The keyboard map key steps are looked up in.
+    fn keymap(&self) -> &Keymap;
 }
 
 const MIT_MAGIC_COOKIE: &[u8] = b"MIT-MAGIC-COOKIE-1";
@@ -98,6 +102,7 @@ pub struct XTestPointer {
     conn: RustConnection,
     root: Window,
     position: Option<ScreenPoint>,
+    keymap: Keymap,
 }
 
 impl XTestPointer {
@@ -121,10 +126,16 @@ impl XTestPointer {
             bail!("X display {display} has no XTEST extension");
         }
         let root = conn.setup().roots[screen].root;
+        let (min, max) = (conn.setup().min_keycode, conn.setup().max_keycode);
+        let mapping = conn
+            .get_keyboard_mapping(min, max.saturating_sub(min).saturating_add(1))?
+            .reply()?;
+        let keymap = Keymap::from_mapping(min, mapping.keysyms_per_keycode, &mapping.keysyms);
         Ok(Self {
             conn,
             root,
             position: None,
+            keymap,
         })
     }
 
@@ -166,12 +177,18 @@ impl Pointer for XTestPointer {
             }
             Step::Press(button) => self.fake(BUTTON_PRESS_EVENT, button, (0, 0))?,
             Step::Release(button) => self.fake(BUTTON_RELEASE_EVENT, button, (0, 0))?,
+            Step::KeyPress(keycode) => self.fake(KEY_PRESS_EVENT, keycode, (0, 0))?,
+            Step::KeyRelease(keycode) => self.fake(KEY_RELEASE_EVENT, keycode, (0, 0))?,
         }
         Ok(())
     }
 
     fn position(&self) -> Option<ScreenPoint> {
         self.position
+    }
+
+    fn keymap(&self) -> &Keymap {
+        &self.keymap
     }
 }
 

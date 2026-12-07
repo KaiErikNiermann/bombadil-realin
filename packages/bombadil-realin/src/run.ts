@@ -14,7 +14,7 @@ export interface RunOptions {
   readonly url: string;
   /** Bombadil specification file. */
   readonly spec: string;
-  /** Route for mouse events (default `x11`). */
+  /** Route for mouse and key events (default `x11`). */
   readonly input?: InputMode;
   /** Bombadil time limit (default `60s`). */
   readonly timeLimit?: TimeLimit;

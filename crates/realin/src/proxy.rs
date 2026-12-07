@@ -1,9 +1,10 @@
 //! A Chrome DevTools Protocol proxy that can carry out mouse input through the window system.
 //!
 //! The proxy sits between a CDP client (Bombadil) and Chrome's remote debugging port and
-//! forwards every message unchanged, except `Input.dispatchMouseEvent` in
-//! [`InputMode::X11`]: those become [`Pointer`] steps on the display Chrome runs on, and are
-//! answered once the page has seen the resulting DOM events.
+//! forwards every message unchanged, except input in [`InputMode::X11`]:
+//! `Input.dispatchMouseEvent`, `Input.dispatchKeyEvent` and `Input.insertText` become
+//! [`Pointer`] steps on the display Chrome runs on, and are answered once the page has seen the
+//! resulting DOM events. Input with no X equivalent stays on CDP.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -34,16 +35,17 @@ use tokio_tungstenite::tungstenite::Message as UpMessage;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tracing::{info, warn};
 
+use crate::keys::{KeyEventParams, KeyTranslation, TextPiece, translate_key, translate_text};
 use crate::translate::{DomEvent, MouseEventParams, ScreenPoint, Step, Translation, translate};
 use crate::xinput::{Pointer, XCookie, XTestPointer};
 
-/// How mouse events reach the browser.
+/// How mouse and key events reach the browser.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, serde::Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum InputMode {
     /// Forwarded to Chrome over CDP unchanged.
     Cdp,
-    /// Carried out as XTest pointer events on Chrome's X display.
+    /// Carried out as XTest pointer and key events on Chrome's X display.
     X11,
 }
 
@@ -65,21 +67,22 @@ pub struct ProxyConfig {
     pub mode: InputMode,
     /// The X display Chrome runs on; required in [`InputMode::X11`].
     pub display: Option<String>,
-    /// Where to append one JSON line per CDP mouse event, if anywhere.
+    /// Where to append one JSON line per CDP input event, if anywhere.
     pub event_log: Option<PathBuf>,
     /// The display's auth cookie; without one, the usual `XAUTHORITY` lookup applies.
     pub cookie: Option<XCookie>,
 }
 
 /// Installed in every document of every page session the proxy injects into. It counts
-/// trusted mouse events by type, so the proxy can tell when an injected event has reached
-/// the page, and keeps the last event's client coordinates for calibration. `doc` changes
-/// on navigation.
+/// trusted mouse and key events by type, so the proxy can tell when an injected event has
+/// reached the page, and keeps the last mouse event's client coordinates for calibration.
+/// `doc` changes on navigation.
 pub const PROBE_SOURCE: &str = r#"
 (() => {
   if (window.__realinSeen) return;
   const s = (window.__realinSeen = {
-    doc: Math.random().toString(36).slice(2), mousemove: 0, mousedown: 0, mouseup: 0, x: -1, y: -1,
+    doc: Math.random().toString(36).slice(2), mousemove: 0, mousedown: 0, mouseup: 0,
+    keydown: 0, keyup: 0, x: -1, y: -1,
   });
   for (const type of ["mousemove", "mousedown", "mouseup"]) {
     addEventListener(type, (e) => {
@@ -89,9 +92,18 @@ pub const PROBE_SOURCE: &str = r#"
       s.y = e.clientY;
     }, { capture: true });
   }
+  for (const type of ["keydown", "keyup"]) {
+    addEventListener(type, (e) => { if (e.isTrusted) s[type]++; }, { capture: true });
+  }
 })();
 "#;
 
+/// The CDP methods the input worker handles; everything else is forwarded as it comes.
+const INPUT_METHODS: [&str; 3] = [
+    "Input.dispatchMouseEvent",
+    "Input.dispatchKeyEvent",
+    "Input.insertText",
+];
 const WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
@@ -431,9 +443,8 @@ async fn bridge(shared: Arc<Shared>, down: WebSocket, url: &str) -> Result<()> {
             match msg? {
                 DownMessage::Text(text) => {
                     let value: Value = serde_json::from_str(text.as_str())?;
-                    if value.get("method").and_then(Value::as_str)
-                        == Some("Input.dispatchMouseEvent")
-                    {
+                    let method = value.get("method").and_then(Value::as_str);
+                    if method.is_some_and(|m| INPUT_METHODS.contains(&m)) {
                         input_tx.send(value)?;
                     } else {
                         link.up_tx.send(text.as_str().to_owned())?;
@@ -446,10 +457,10 @@ async fn bridge(shared: Arc<Shared>, down: WebSocket, url: &str) -> Result<()> {
         Ok(())
     };
     let input_worker = async {
-        // One worker keeps mouse events in the order the client sent them.
+        // One worker keeps input events in the order the client sent them.
         while let Some(value) = input_rx.recv().await {
-            if let Err(err) = link.handle_mouse(&value).await {
-                warn!(%err, "mouse event failed; forwarding it to Chrome instead");
+            if let Err(err) = link.handle_input(&value).await {
+                warn!(%err, "input event failed; forwarding it to Chrome instead");
                 link.up_tx.send(value.to_string())?;
             }
         }
@@ -472,6 +483,10 @@ struct Seen {
     mousemove: u64,
     mousedown: u64,
     mouseup: u64,
+    #[serde(default)]
+    keydown: u64,
+    #[serde(default)]
+    keyup: u64,
     x: f64,
     y: f64,
 }
@@ -482,6 +497,8 @@ impl Seen {
             DomEvent::MouseMove => self.mousemove,
             DomEvent::MouseDown => self.mousedown,
             DomEvent::MouseUp => self.mouseup,
+            DomEvent::KeyDown => self.keydown,
+            DomEvent::KeyUp => self.keyup,
         }
     }
 }
@@ -664,40 +681,107 @@ impl Link {
         Ok(offset)
     }
 
-    async fn handle_mouse(&self, value: &Value) -> Result<()> {
+    async fn handle_input(&self, value: &Value) -> Result<()> {
         let raw_params = value.get("params").cloned().unwrap_or(Value::Null);
-        let params: MouseEventParams = serde_json::from_value(raw_params.clone())?;
+        let method = value.get("method").and_then(Value::as_str).unwrap_or("");
         let session = value.get("sessionId").and_then(Value::as_str);
         let mode = self.shared.config.mode;
-        let mut event = json!({ "kind": "cdp", "mode": mode.as_str(), "params": raw_params });
-
+        let mut event =
+            json!({ "kind": "cdp", "mode": mode.as_str(), "method": method, "params": raw_params });
         if mode == InputMode::Cdp {
-            self.shared.log.write(event);
-            self.up_tx.send(value.to_string())?;
-            return Ok(());
+            return self.forward(value, event);
         }
         let offset = self.ensure_session(session).await?;
         let mut pointer = self.pointer()?.lock().await;
-        let (screen, steps) = match translate(&params, pointer.pointer.position(), offset) {
-            Ok(Translation::Inject { screen, steps }) => (screen, steps),
-            Ok(Translation::Forward) => {
-                self.shared.log.write(event);
-                self.up_tx.send(value.to_string())?;
-                return Ok(());
-            }
-            Err(err) => {
-                warn!(%err, "cannot inject; forwarding the event over CDP");
-                event["error"] = json!(err.to_string());
-                self.shared.log.write(event);
-                self.up_tx.send(value.to_string())?;
-                return Ok(());
-            }
-        };
-
         let started = Instant::now();
+        let delivered = match method {
+            "Input.dispatchMouseEvent" => {
+                let params: MouseEventParams = serde_json::from_value(raw_params)?;
+                match translate(&params, pointer.pointer.position(), offset) {
+                    Ok(Translation::Inject { screen, steps }) => {
+                        event["screen"] = json!([screen.0, screen.1]);
+                        event["steps"] = json!(steps.len());
+                        self.inject(&mut pointer, session, &steps).await?
+                    }
+                    Ok(Translation::Forward) => return self.forward(value, event),
+                    Err(err) => {
+                        warn!(%err, "cannot inject; forwarding the event over CDP");
+                        event["error"] = json!(err.to_string());
+                        return self.forward(value, event);
+                    }
+                }
+            }
+            "Input.dispatchKeyEvent" => {
+                let params: KeyEventParams = serde_json::from_value(raw_params)?;
+                match translate_key(&params, pointer.pointer.keymap()) {
+                    KeyTranslation::Inject(steps) => {
+                        event["steps"] = json!(steps.len());
+                        self.inject(&mut pointer, session, &steps).await?
+                    }
+                    KeyTranslation::Swallow => {
+                        event["swallowed"] = json!(true);
+                        true
+                    }
+                    KeyTranslation::Forward => return self.forward(value, event),
+                }
+            }
+            "Input.insertText" => {
+                let text = value["params"]["text"].as_str().unwrap_or("").to_owned();
+                let pieces = translate_text(&text, pointer.pointer.keymap());
+                let mut delivered = true;
+                let (mut steps, mut inserted) = (0, String::new());
+                for piece in pieces {
+                    match piece {
+                        TextPiece::Keys(keys) => {
+                            steps += keys.len();
+                            delivered &= self.inject(&mut pointer, session, &keys).await?;
+                        }
+                        TextPiece::Insert(rest) => {
+                            self.call("Input.insertText", json!({ "text": rest }), session)
+                                .await?;
+                            inserted.push_str(&rest);
+                        }
+                    }
+                }
+                event["steps"] = json!(steps);
+                if !inserted.is_empty() {
+                    // Characters the keymap has no key for went in over CDP.
+                    event["inserted"] = json!(inserted);
+                }
+                delivered
+            }
+            _ => return self.forward(value, event),
+        };
+        event["waited_ms"] = json!((started.elapsed().as_secs_f64() * 1e4).round() / 10.0);
+        event["delivered"] = json!(delivered);
+        self.shared.log.write(event);
+
+        let mut reply = json!({ "id": value.get("id"), "result": {} });
+        if let Some(session) = session {
+            reply["sessionId"] = json!(session);
+        }
+        self.down_tx.send(reply.to_string())?;
+        Ok(())
+    }
+
+    /// Log `event` and send `value` on to Chrome as it is.
+    fn forward(&self, value: &Value, event: Value) -> Result<()> {
+        self.shared.log.write(event);
+        self.up_tx.send(value.to_string())?;
+        Ok(())
+    }
+
+    /// Carry out `steps` one at a time, each once the page has seen the one before. Returns
+    /// whether the page saw them all.
+    async fn inject(
+        &self,
+        pointer: &mut PacedPointer,
+        session: Option<&str>,
+        steps: &[Step],
+    ) -> Result<bool> {
         let mut delivered = true;
         let mut before = self.seen(session).await?;
-        for step in &steps {
+        for step in steps {
             let press = matches!(step, Step::Press(_));
             if press {
                 let wait = pointer.pacer.wait_before(Instant::now());
@@ -713,18 +797,7 @@ impl Link {
             delivered &= waited.delivered;
             before = waited.seen;
         }
-        event["screen"] = json!([screen.0, screen.1]);
-        event["steps"] = json!(steps.len());
-        event["waited_ms"] = json!((started.elapsed().as_secs_f64() * 1e4).round() / 10.0);
-        event["delivered"] = json!(delivered);
-        self.shared.log.write(event);
-
-        let mut reply = json!({ "id": value.get("id"), "result": {} });
-        if let Some(session) = session {
-            reply["sessionId"] = json!(session);
-        }
-        self.down_tx.send(reply.to_string())?;
-        Ok(())
+        Ok(delivered)
     }
 }
 

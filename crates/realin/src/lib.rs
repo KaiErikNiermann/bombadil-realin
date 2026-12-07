@@ -8,6 +8,7 @@
 
 pub mod clicks;
 pub mod harness;
+pub mod keys;
 pub mod options;
 pub mod proxy;
 pub mod report;

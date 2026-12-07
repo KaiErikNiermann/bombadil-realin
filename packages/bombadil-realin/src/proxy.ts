@@ -9,13 +9,13 @@ import type { InputMode } from "./types.js";
 export interface ProxyOptions {
   /** Chrome's remote debugging address, such as `127.0.0.1:9222`. */
   readonly upstream: string;
-  /** Route for mouse events (default `x11`). */
+  /** Route for mouse and key events (default `x11`). */
   readonly input?: InputMode;
   /** The X display Chrome runs on, such as `:3`; required for `x11`. */
   readonly display?: string;
   /** Loopback address to listen on (default `127.0.0.1:0`, any free port). */
   readonly listen?: string;
-  /** Append one JSON line per CDP mouse event to this file. */
+  /** Append one JSON line per CDP input event to this file. */
   readonly eventLog?: string;
   /** How long to wait for the proxy to start, in milliseconds (default 10000). */
   readonly startTimeoutMs?: number;
@@ -52,7 +52,7 @@ function listeningUrl(line: string): string | undefined {
 
 /**
  * Start the proxy and resolve once it listens. Point a CDP client at `handle.url`, and its
- * mouse events reach Chrome through the X server (`x11`) or unchanged (`cdp`).
+ * mouse and key events reach Chrome through the X server (`x11`) or unchanged (`cdp`).
  */
 export async function startProxy(options: ProxyOptions): Promise<ProxyHandle> {
   const child = spawn(resolveBinary(options.env), buildProxyArguments(options), {

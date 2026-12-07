@@ -87,7 +87,7 @@ struct RunArgs {
     url: String,
     /// Bombadil specification file.
     spec: PathBuf,
-    /// Route for mouse events.
+    /// Route for mouse and key events.
     #[arg(long, value_enum, default_value = "x11")]
     input: InputMode,
     /// Bombadil --time-limit, such as 90s or 5m.
@@ -128,7 +128,7 @@ struct ProxyArgs {
     /// Chrome's remote debugging address, such as 127.0.0.1:9222.
     #[arg(long)]
     upstream: SocketAddr,
-    /// Route for mouse events.
+    /// Route for mouse and key events.
     #[arg(long, value_enum, default_value = "x11")]
     input: InputMode,
     /// The X display Chrome runs on, such as :3; required with --input x11.

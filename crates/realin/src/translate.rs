@@ -61,12 +61,15 @@ pub struct MouseEventParams {
 /// A screen position in pixels.
 pub type ScreenPoint = (i32, i32);
 
-/// One pointer operation; each makes the page receive exactly one DOM mouse event.
+/// One input operation; each makes the page receive exactly one DOM mouse or key event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     Move(ScreenPoint),
     Press(u8),
     Release(u8),
+    /// Press the key with this X keycode.
+    KeyPress(u8),
+    KeyRelease(u8),
 }
 
 impl Step {
@@ -77,16 +80,20 @@ impl Step {
             Self::Move(_) => DomEvent::MouseMove,
             Self::Press(_) => DomEvent::MouseDown,
             Self::Release(_) => DomEvent::MouseUp,
+            Self::KeyPress(_) => DomEvent::KeyDown,
+            Self::KeyRelease(_) => DomEvent::KeyUp,
         }
     }
 }
 
-/// The DOM mouse events the proxy waits for.
+/// The DOM events the proxy waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DomEvent {
     MouseMove,
     MouseDown,
     MouseUp,
+    KeyDown,
+    KeyUp,
 }
 
 /// What to do with one CDP mouse event.

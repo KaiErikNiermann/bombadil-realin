@@ -117,6 +117,14 @@ probe time="45s": build-rust
     just run probe.html examples/specs/probe.ts x11 "{{ time }}" --name probe-x11
     just report "{{ runs }}"/probe-{cdp,x11}
 
+# Log every key and text event the key probe page gets through each input route
+probe-keys time="45s": build-rust
+    #!/usr/bin/env bash
+    set -uo pipefail
+    rm -rf "{{ runs }}"/keys-{cdp,x11}
+    just run keys.html examples/specs/keys.ts cdp "{{ time }}" --name keys-cdp
+    just run keys.html examples/specs/keys.ts x11 "{{ time }}" --name keys-x11
+
 # Measure when Chrome counts two X11 presses as one multi-click (gap and offset)
 clicks repeat="3": build-rust
     "{{ binary_link }}" clicks --runs-dir "{{ runs }}" --repeat "{{ repeat }}"
