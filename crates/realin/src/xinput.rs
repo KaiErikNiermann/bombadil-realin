@@ -24,17 +24,34 @@ use crate::translate::{ScreenPoint, Step};
 
 /// Something that carries out pointer and key steps.
 pub trait Pointer: Send {
-    /// Carry out one step and return once the X server has processed it.
+    /// Carry out one step: XTest returns once the X server has processed it, EIS once the
+    /// request is sent. The proxy then waits until the page has seen the event either way.
     ///
     /// # Errors
     ///
     /// The connection to the window system failed.
     fn apply(&mut self, step: Step) -> Result<()>;
 
+    /// Where the pointer is and the keymap its key steps use.
+    fn state(&self) -> &PointerState;
+
     /// Where the pointer is, if a step has put it anywhere yet.
-    fn position(&self) -> Option<ScreenPoint>;
+    fn position(&self) -> Option<ScreenPoint> {
+        self.state().position
+    }
+
     /// The keyboard map key steps are looked up in.
-    fn keymap(&self) -> &Keymap;
+    fn keymap(&self) -> &Keymap {
+        &self.state().keymap
+    }
+}
+
+/// What every [`Pointer`] keeps besides its connection.
+#[derive(Debug, Clone, Default)]
+pub struct PointerState {
+    /// Set by each move step.
+    pub position: Option<ScreenPoint>,
+    pub keymap: Keymap,
 }
 
 const MIT_MAGIC_COOKIE: &[u8] = b"MIT-MAGIC-COOKIE-1";
@@ -101,8 +118,7 @@ impl fmt::Debug for XCookie {
 pub struct XTestPointer {
     conn: RustConnection,
     root: Window,
-    position: Option<ScreenPoint>,
-    keymap: Keymap,
+    state: PointerState,
 }
 
 impl XTestPointer {
@@ -134,8 +150,10 @@ impl XTestPointer {
         Ok(Self {
             conn,
             root,
-            position: None,
-            keymap,
+            state: PointerState {
+                position: None,
+                keymap,
+            },
         })
     }
 
@@ -173,7 +191,7 @@ impl Pointer for XTestPointer {
         match step {
             Step::Move(point) => {
                 self.fake(MOTION_NOTIFY_EVENT, 0, point)?;
-                self.position = Some(point);
+                self.state.position = Some(point);
             }
             Step::Press(button) => self.fake(BUTTON_PRESS_EVENT, button, (0, 0))?,
             Step::Release(button) => self.fake(BUTTON_RELEASE_EVENT, button, (0, 0))?,
@@ -183,12 +201,8 @@ impl Pointer for XTestPointer {
         Ok(())
     }
 
-    fn position(&self) -> Option<ScreenPoint> {
-        self.position
-    }
-
-    fn keymap(&self) -> &Keymap {
-        &self.keymap
+    fn state(&self) -> &PointerState {
+        &self.state
     }
 }
 
