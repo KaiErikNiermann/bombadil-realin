@@ -50,6 +50,12 @@ describe("buildProxyArguments", () => {
       "proxy", "--upstream", "127.0.0.1:9222", "--input", "wayland", "--eis-bus", "unix:path=/run/b",
     ]);
   });
+
+  it("passes where page events go", () => {
+    expect(buildProxyArguments({ upstream: "127.0.0.1:9222", input: "cdp", pageEvents: "/r/page-events.jsonl" })).toEqual([
+      "proxy", "--upstream", "127.0.0.1:9222", "--input", "cdp", "--page-events", "/r/page-events.jsonl",
+    ]);
+  });
 });
 
 describe("resolveBinary", () => {

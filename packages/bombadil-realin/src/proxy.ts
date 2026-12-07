@@ -19,6 +19,8 @@ export interface ProxyOptions {
   readonly listen?: string;
   /** Append one JSON line per CDP input event to this file. */
   readonly eventLog?: string;
+  /** Append what pages post to the event sink path (`/__realin/log`) to this file. */
+  readonly pageEvents?: string;
   /** How long to wait for the proxy to start, in milliseconds (default 10000). */
   readonly startTimeoutMs?: number;
   readonly env?: NodeJS.ProcessEnv;
@@ -39,6 +41,7 @@ export function buildProxyArguments(options: ProxyOptions): string[] {
   if (options.eisBus !== undefined) args.push("--eis-bus", options.eisBus);
   if (options.listen !== undefined) args.push("--listen", options.listen);
   if (options.eventLog !== undefined) args.push("--event-log", options.eventLog);
+  if (options.pageEvents !== undefined) args.push("--page-events", options.pageEvents);
   return args;
 }
 
