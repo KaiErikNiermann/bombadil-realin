@@ -9,6 +9,7 @@
 pub mod clicks;
 pub mod eis;
 pub mod harness;
+pub mod health;
 pub mod keys;
 pub mod options;
 pub mod proxy;

@@ -3,11 +3,15 @@
 //! Both input modes use the same display, browser, proxy and spec; they differ only in
 //! whether mouse events reach Chrome over CDP or through the X server. A run writes
 //! `bombadil.log`, `trace.bin`, `input.jsonl`, `chrome.log`, `run.json` and, when pages post
-//! to the event sink, `page-events.jsonl` into its run folder.
+//! to the event sink, `page-events.jsonl` into its run folder, and each started program's
+//! error output into its own log (`xvfb.log`, `kwin.log`, `dbus.log`).
+//!
+//! While Bombadil runs, the harness watches Chrome, the display server and the proxy; when one
+//! of them exits, it records the problem in `run.json`, stops Bombadil and fails the run.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -23,6 +27,7 @@ use tokio::process::{Child, Command};
 use tower_http::services::ServeDir;
 use tracing::{info, warn};
 
+use crate::health::{Problem, Problems, describe_exit, signal_name, with_log};
 use crate::options::TimeLimit;
 use crate::proxy::{self, InputMode, ProxyConfig};
 use crate::report::{self, RunSummary};
@@ -59,10 +64,14 @@ pub struct RunOutcome {
     pub input: InputMode,
     pub url: String,
     pub spec: PathBuf,
-    /// Bombadil's exit code.
+    /// Bombadil's exit code (128 plus the signal's number when a signal ended it).
     pub exit_code: i32,
     pub duration_s: f64,
     pub summary: RunSummary,
+    /// Whether a fatal problem makes the result untrustworthy; `realin run` then exits 3.
+    pub failed: bool,
+    /// What went wrong apart from the test itself, in the order first seen.
+    pub problems: Vec<Problem>,
 }
 
 /// How long Chrome may take to open its debugging port.
@@ -70,6 +79,15 @@ pub struct RunOutcome {
 /// Measured on GitHub's 4-vCPU Ubuntu runners, three cold Chromes started at once took 2.7 to
 /// 34.7 s (six runners); a 20 s limit failed the e2e test on one of them.
 const CHROME_START_LIMIT: Duration = Duration::from_secs(90);
+
+/// How often the harness checks that Chrome, the display server and the proxy still run.
+const WATCH_INTERVAL: Duration = Duration::from_millis(200);
+
+/// How long a stopped program may take to exit after SIGTERM before it is killed.
+const STOP_GRACE: Duration = Duration::from_secs(5);
+
+/// Points a failure to start a dependency at the command that lists them all.
+const DOCTOR_HINT: &str = "`realin doctor` checks what each input route needs";
 
 /// Find a Chrome or Chromium binary: `REALIN_CHROME`, then the usual names on `PATH`.
 ///
@@ -183,7 +201,10 @@ fn bombadil_arch() -> &'static str {
     }
 }
 
-/// Run one test and return Bombadil's exit code with the run's summary.
+/// Run one test and return Bombadil's exit code with the run's summary and problems.
+///
+/// A dependency that exits during the run, or real input that cannot be carried out, is a
+/// fatal problem: Bombadil is stopped and the outcome is marked failed.
 ///
 /// # Errors
 ///
@@ -194,8 +215,9 @@ pub async fn run(opts: &RunOptions) -> Result<RunOutcome> {
         .await
         .with_context(|| format!("cannot create run folder {}", opts.run_dir.display()))?;
     let started = Instant::now();
+    let problems = Problems::default();
 
-    let desktop = Desktop::start(&DesktopOptions {
+    let mut desktop = Desktop::start(&DesktopOptions {
         run_dir: &opts.run_dir,
         width: opts.width,
         height: opts.height,
@@ -216,27 +238,57 @@ pub async fn run(opts: &RunOptions) -> Result<RunOutcome> {
                 cookie: desktop.cookie().cloned(),
                 eis_bus: desktop.eis_bus().map(str::to_owned),
                 page_events: Some(opts.run_dir.join("page-events.jsonl")),
+                problems: problems.clone(),
             },
             TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?,
         )
         .await?;
         info!(screen = %desktop.describe(), input = opts.input.as_str(), run_dir = %opts.run_dir.display(), "starting bombadil");
-        let code = run_bombadil(opts, &url, &proxy.url()).await;
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        let mut stop_tx = Some(stop_tx);
+        let proxy_url = proxy.url();
+        let bombadil = run_bombadil(opts, &url, &proxy_url, stop_rx);
+        let mut bombadil = Box::pin(bombadil);
+        let mut watch = tokio::time::interval(WATCH_INTERVAL);
+        let end = loop {
+            tokio::select! {
+                end = &mut bombadil => break end,
+                _ = watch.tick() => {
+                    for (source, message, log) in desktop.exited() {
+                        problems.record(source, message, true, log.as_deref());
+                    }
+                    if proxy.finished() {
+                        problems.record("proxy", "the CDP proxy stopped during the run", true, None);
+                    }
+                    if problems.any_fatal() && let Some(tx) = stop_tx.take() {
+                        warn!("stopping Bombadil: the run can no longer be trusted");
+                        let _ = tx.send(());
+                    }
+                }
+            }
+        };
+        drop(bombadil);
         proxy.shutdown().await;
-        Ok::<_, anyhow::Error>((code?, url))
+        Ok::<_, anyhow::Error>((end?, url))
     }
     .await;
     desktop.stop().await;
-    let (exit_code, url) = result?;
+    let (end, url) = result?;
+    note_bombadil_end(&problems, end.status, end.stopped);
 
+    let summary = report::summarise(&opts.run_dir)?;
+    note_summary(&problems, &summary);
+    let problems = problems.snapshot();
     let outcome = RunOutcome {
         run_dir: opts.run_dir.clone(),
         input: opts.input,
         url,
         spec: opts.spec.clone(),
-        exit_code,
+        exit_code: exit_code_of(end.status),
         duration_s: (started.elapsed().as_secs_f64() * 10.0).round() / 10.0,
-        summary: report::summarise(&opts.run_dir)?,
+        summary,
+        failed: problems.iter().any(|p| p.fatal),
+        problems,
     };
     tokio::fs::write(
         opts.run_dir.join("run.json"),
@@ -244,6 +296,58 @@ pub async fn run(opts: &RunOptions) -> Result<RunOutcome> {
     )
     .await?;
     Ok(outcome)
+}
+
+/// Bombadil's exit code, or 128 plus the signal's number when a signal ended it, as shells do.
+fn exit_code_of(status: ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt as _;
+    status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
+}
+
+/// Record how Bombadil ended when that was not by itself and with a code.
+fn note_bombadil_end(problems: &Problems, status: ExitStatus, stopped: bool) {
+    use std::os::unix::process::ExitStatusExt as _;
+    if stopped {
+        problems.record(
+            "bombadil",
+            "Bombadil was stopped early because of the problems above",
+            false,
+            None,
+        );
+    } else if let Some(signal) = status.signal() {
+        problems.record(
+            "bombadil",
+            format!("Bombadil was killed by signal {}", signal_name(signal)),
+            true,
+            None,
+        );
+    }
+}
+
+/// Record what the run's summary shows went wrong: no actions, events the page did not see.
+fn note_summary(problems: &Problems, summary: &RunSummary) {
+    if summary.actions.values().sum::<u64>() == 0 {
+        problems.record(
+            "bombadil",
+            "Bombadil made no actions in the run, so it tested nothing; see bombadil.log",
+            false,
+            None,
+        );
+    }
+    if summary.undelivered > 0 {
+        problems.record(
+            "input",
+            format!(
+                "{} injected events were not seen by the page within {} s; see `delivered` in input.jsonl",
+                summary.undelivered,
+                proxy::WAIT_TIMEOUT.as_secs()
+            ),
+            false,
+            None,
+        );
+    }
 }
 
 /// Refuse a run folder that already holds files: the event logs are appended to, so a
@@ -292,10 +396,37 @@ fn free_port() -> Result<u16> {
 /// A child process in its own process group, stopped as a group.
 struct Group {
     child: Child,
+    /// The program's name in messages, such as `Xvfb`.
     name: &'static str,
+    /// The part of the run it is in `run.json`, such as `xvfb`.
+    source: &'static str,
+    /// Where its error output goes.
+    log: Option<PathBuf>,
 }
 
 impl Group {
+    fn new(child: Child, name: &'static str, source: &'static str, log: Option<PathBuf>) -> Self {
+        Self {
+            child,
+            name,
+            source,
+            log,
+        }
+    }
+
+    /// How it exited, once it has.
+    fn exited(&mut self) -> Option<ExitStatus> {
+        self.child.try_wait().ok().flatten()
+    }
+
+    /// `NAME WHAT (STATUS)`, with the last lines of its log.
+    fn failure(&self, what: &str, status: ExitStatus) -> String {
+        with_log(
+            &format!("{} {what} ({})", self.name, describe_exit(status)),
+            self.log.as_deref(),
+        )
+    }
+
     async fn stop(&mut self) {
         if self.child.try_wait().ok().flatten().is_some() {
             return;
@@ -372,7 +503,13 @@ impl Screen {
                 let cookie = XCookie::generate()?;
                 let authority = opts.run_dir.join("xauthority");
                 cookie.write_authority(&authority)?;
-                let xvfb = Xvfb::start(opts.width, opts.height, &authority).await?;
+                let xvfb = Xvfb::start(
+                    opts.width,
+                    opts.height,
+                    &authority,
+                    &opts.run_dir.join("xvfb.log"),
+                )
+                .await?;
                 Ok(Self::X11 { xvfb, cookie })
             }
             DisplayServer::Kwin => Ok(Self::Wayland(
@@ -477,6 +614,35 @@ impl Desktop {
         self.pages.as_ref().map(|p| p.addr)
     }
 
+    /// The programs that have exited, each as its source, a message and its log. Every one of
+    /// them should run until the desktop is stopped.
+    pub fn exited(&mut self) -> Vec<(&'static str, String, Option<PathBuf>)> {
+        let mut groups: Vec<&mut Group> = vec![&mut self.chrome.group];
+        match &mut self.screen {
+            Screen::X11 { xvfb, .. } => groups.push(&mut xvfb.group),
+            Screen::Wayland(kwin) => groups.extend([&mut kwin.kwin, &mut kwin.dbus]),
+        }
+        let mut gone: Vec<_> = groups
+            .into_iter()
+            .filter_map(|group| {
+                let status = group.exited()?;
+                Some((
+                    group.source,
+                    group.failure("exited during the run", status),
+                    group.log.clone(),
+                ))
+            })
+            .collect();
+        if self.pages.as_ref().is_some_and(|p| p.task.is_finished()) {
+            gone.push((
+                "pages",
+                "the page server stopped during the run".to_owned(),
+                None,
+            ));
+        }
+        gone
+    }
+
     pub async fn stop(mut self) {
         self.chrome.stop().await;
         if let Some(pages) = self.pages.take() {
@@ -504,8 +670,8 @@ impl NestedKwin {
         let runtime_dir = PathBuf::from(
             std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?,
         );
-        let mut dbus = spawn_dbus_daemon()?;
-        let bus_address = match read_first_line(&mut dbus, "dbus-daemon").await {
+        let mut dbus = spawn_dbus_daemon(&run_dir.join("dbus.log"))?;
+        let bus_address = match read_first_line(&mut dbus, "its bus address").await {
             Ok(address) => address,
             Err(err) => {
                 dbus.stop().await;
@@ -513,7 +679,8 @@ impl NestedKwin {
             }
         };
         let socket = format!("realin-{}-{}", std::process::id(), free_port()?);
-        let log = std::fs::File::create(run_dir.join("kwin.log"))?;
+        let log_path = run_dir.join("kwin.log");
+        let log = std::fs::File::create(&log_path)?;
         let child = Command::new("kwin_wayland")
             .args([
                 "--virtual",
@@ -540,16 +707,14 @@ impl NestedKwin {
             Ok(child) => child,
             Err(err) => {
                 dbus.stop().await;
-                return Err(anyhow::Error::new(err)
-                    .context("cannot start kwin_wayland; is KWin installed?"));
+                return Err(anyhow::Error::new(err).context(format!(
+                    "cannot start kwin_wayland; is KWin installed? ({DOCTOR_HINT})"
+                )));
             }
         };
         let mut kwin = Self {
             dbus,
-            kwin: Group {
-                child,
-                name: "kwin_wayland",
-            },
+            kwin: Group::new(child, "kwin_wayland", "kwin", Some(log_path)),
             bus_address,
             socket,
             runtime_dir,
@@ -583,8 +748,11 @@ impl NestedKwin {
                     return Ok(());
                 }
             }
-            if self.kwin.child.try_wait()?.is_some() {
-                bail!("kwin_wayland exited during startup; see kwin.log in the run folder");
+            if let Some(status) = self.kwin.exited() {
+                bail!(self.kwin.failure("exited during startup", status));
+            }
+            if let Some(status) = self.dbus.exited() {
+                bail!(self.dbus.failure("exited while KWin started", status));
             }
             if tokio::time::Instant::now() > deadline {
                 bail!("kwin_wayland did not come up within 20 s");
@@ -602,32 +770,67 @@ impl NestedKwin {
     }
 }
 
-fn spawn_dbus_daemon() -> Result<Group> {
-    let child = Command::new("dbus-daemon")
-        .args(["--session", "--nofork", "--nopidfile", "--print-address=1"])
+/// Start `command` (the program `what`) in its own process group, with stdout piped and its
+/// error output into `log`.
+fn spawn_logged(command: &mut Command, what: &str, log: &Path) -> Result<Child> {
+    let log_file =
+        std::fs::File::create(log).with_context(|| format!("cannot create {}", log.display()))?;
+    command
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::from(log_file))
         .process_group(0)
         .kill_on_drop(true)
         .spawn()
-        .context("cannot start dbus-daemon; is D-Bus installed?")?;
-    Ok(Group {
-        child,
-        name: "dbus-daemon",
-    })
+        .with_context(|| format!("cannot start {what}; is it installed? ({DOCTOR_HINT})"))
 }
 
-/// The first line a child writes to stdout, within 10 s.
+fn spawn_dbus_daemon(log: &Path) -> Result<Group> {
+    let child = spawn_logged(
+        Command::new("dbus-daemon").args([
+            "--session",
+            "--nofork",
+            "--nopidfile",
+            "--print-address=1",
+        ]),
+        "dbus-daemon",
+        log,
+    )?;
+    Ok(Group::new(
+        child,
+        "dbus-daemon",
+        "dbus",
+        Some(log.to_path_buf()),
+    ))
+}
+
+/// How long a program may take to write the first line realin reads from it.
+const FIRST_LINE_LIMIT: Duration = Duration::from_secs(10);
+
+/// The first line a child writes to stdout (`what` it reports there, for messages), within
+/// [`FIRST_LINE_LIMIT`]. When it exits instead, the error says how, with its log's last lines.
 async fn read_first_line(group: &mut Group, what: &str) -> Result<String> {
     let stdout = group.child.stdout.take().context("no stdout")?;
-    let line = tokio::time::timeout(Duration::from_secs(10), async {
+    let line = tokio::time::timeout(FIRST_LINE_LIMIT, async {
         BufReader::new(stdout).lines().next_line().await
     })
     .await;
-    match line {
-        Ok(Ok(Some(line))) if !line.trim().is_empty() => Ok(line.trim().to_owned()),
-        _ => bail!("{what} did not report its address or display"),
+    if let Ok(Ok(Some(line))) = &line
+        && !line.trim().is_empty()
+    {
+        return Ok(line.trim().to_owned());
     }
+    // Closed stdout usually means it exited; give it a moment to be reaped.
+    if let Ok(Ok(status)) = tokio::time::timeout(Duration::from_secs(2), group.child.wait()).await {
+        bail!(group.failure(&format!("exited before reporting {what}"), status));
+    }
+    bail!(with_log(
+        &format!(
+            "{} did not report {what} within {} s",
+            group.name,
+            FIRST_LINE_LIMIT.as_secs()
+        ),
+        group.log.as_deref()
+    ))
 }
 
 struct Xvfb {
@@ -636,23 +839,18 @@ struct Xvfb {
 }
 
 impl Xvfb {
-    async fn start(width: u16, height: u16, authority: &Path) -> Result<Self> {
-        let child = Command::new("Xvfb")
-            .args(["-displayfd", "1", "-screen", "0"])
-            .arg(format!("{width}x{height}x24"))
-            .args(["-nolisten", "tcp", "+extension", "XTEST", "-auth"])
-            .arg(authority)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .kill_on_drop(true)
-            .spawn()
-            .context("cannot start Xvfb; is it installed?")?;
-        let mut group = Group {
-            child,
-            name: "Xvfb",
-        };
-        match read_first_line(&mut group, "Xvfb").await {
+    async fn start(width: u16, height: u16, authority: &Path, log: &Path) -> Result<Self> {
+        let child = spawn_logged(
+            Command::new("Xvfb")
+                .args(["-displayfd", "1", "-screen", "0"])
+                .arg(format!("{width}x{height}x24"))
+                .args(["-nolisten", "tcp", "+extension", "XTEST", "-auth"])
+                .arg(authority),
+            "Xvfb",
+            log,
+        )?;
+        let mut group = Group::new(child, "Xvfb", "xvfb", Some(log.to_path_buf()));
+        match read_first_line(&mut group, "its display").await {
             Ok(n) => Ok(Self {
                 group,
                 display: format!(":{n}"),
@@ -681,7 +879,8 @@ impl Chrome {
         url: &str,
     ) -> Result<Self> {
         let profile = opts.run_dir.join("profile");
-        let log = std::fs::File::create(opts.run_dir.join("chrome.log"))?;
+        let log_path = opts.run_dir.join("chrome.log");
+        let log = std::fs::File::create(&log_path)?;
         let mut command = Command::new(opts.chrome);
         command
             .env_remove("WAYLAND_DISPLAY")
@@ -724,20 +923,24 @@ impl Chrome {
             .process_group(0)
             .kill_on_drop(true)
             .spawn()
-            .with_context(|| format!("cannot start {}", opts.chrome.display()))?;
+            .with_context(|| format!("cannot start {} ({DOCTOR_HINT})", opts.chrome.display()))?;
         let mut chrome = Self {
-            group: Group {
-                child,
-                name: "Chrome",
-            },
+            group: Group::new(child, "Chrome", "chrome", Some(log_path)),
         };
         let started = Instant::now();
-        if let Err(err) = wait_http(
+        let group = &mut chrome.group;
+        let waited = wait_http(
             &format!("http://127.0.0.1:{port}/json/version"),
             CHROME_START_LIMIT,
+            || match group.exited() {
+                Some(status) => {
+                    bail!(group.failure("exited before opening its debugging port", status))
+                }
+                None => Ok(()),
+            },
         )
-        .await
-        {
+        .await;
+        if let Err(err) = waited {
             chrome.stop().await;
             return Err(err);
         }
@@ -753,10 +956,17 @@ impl Chrome {
     }
 }
 
-async fn wait_http(url: &str, within: Duration) -> Result<()> {
+/// Wait until `url` answers with success, checking `alive` before each attempt so that a
+/// server that has exited fails the wait at once instead of at its deadline.
+async fn wait_http(
+    url: &str,
+    within: Duration,
+    mut alive: impl FnMut() -> Result<()>,
+) -> Result<()> {
     let client = reqwest::Client::new();
     let deadline = Instant::now() + within;
     loop {
+        alive()?;
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             bail!("{url} did not answer within {} s", within.as_secs());
@@ -816,7 +1026,19 @@ async fn serve_pages(dir: &Path, sink: &Path) -> Result<Pages> {
     Ok(Pages { addr, task })
 }
 
-async fn run_bombadil(opts: &RunOptions, url: &str, proxy_url: &str) -> Result<i32> {
+/// How Bombadil ended.
+struct BombadilEnd {
+    status: ExitStatus,
+    /// Whether realin stopped it because the run could no longer be trusted.
+    stopped: bool,
+}
+
+async fn run_bombadil(
+    opts: &RunOptions,
+    url: &str,
+    proxy_url: &str,
+    stop: tokio::sync::oneshot::Receiver<()>,
+) -> Result<BombadilEnd> {
     let mut cmd = Command::new(&opts.bombadil);
     cmd.args([
         "browser",
@@ -844,16 +1066,42 @@ async fn run_bombadil(opts: &RunOptions, url: &str, proxy_url: &str) -> Result<i
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .with_context(|| format!("cannot start {}", opts.bombadil.display()))?;
+        .with_context(|| format!("cannot start {} ({DOCTOR_HINT})", opts.bombadil.display()))?;
     let mut out = BufReader::new(child.stdout.take().context("bombadil stdout")?).lines();
     let mut err = BufReader::new(child.stderr.take().context("bombadil stderr")?).lines();
     let mut log = tokio::fs::File::create(opts.run_dir.join("bombadil.log")).await?;
     let mut stdout = tokio::io::stdout();
     let (mut out_open, mut err_open) = (true, true);
+    tokio::pin!(stop);
+    // A oneshot receiver must not be polled again once it has completed.
+    let mut stop_seen = false;
+    let mut stopping: Option<tokio::time::Instant> = None;
     while out_open || err_open {
+        let grace_at = stopping.map(|at| at + STOP_GRACE);
+        let grace_over = async move {
+            match grace_at {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
         let line = tokio::select! {
             l = out.next_line(), if out_open => l?.or_else(|| { out_open = false; None }),
             l = err.next_line(), if err_open => l?.or_else(|| { err_open = false; None }),
+            asked = &mut stop, if !stop_seen => {
+                stop_seen = true;
+                if asked.is_ok() {
+                    stopping = Some(tokio::time::Instant::now());
+                    terminate(&child);
+                }
+                None
+            }
+            () = grace_over => {
+                warn!("Bombadil did not stop on SIGTERM; killing it");
+                child.start_kill()?;
+                // Its output may be held open by its own children; stop reading it.
+                (out_open, err_open) = (false, false);
+                None
+            }
         };
         if let Some(line) = line {
             log.write_all(line.as_bytes()).await?;
@@ -864,7 +1112,23 @@ async fn run_bombadil(opts: &RunOptions, url: &str, proxy_url: &str) -> Result<i
     }
     log.flush().await?;
     let status = child.wait().await?;
-    Ok(status.code().unwrap_or(128))
+    Ok(BombadilEnd {
+        status,
+        stopped: stopping.is_some(),
+    })
+}
+
+/// Ask a child to stop with SIGTERM.
+fn terminate(child: &Child) {
+    let pid = child
+        .id()
+        .and_then(|id| i32::try_from(id).ok())
+        .and_then(rustix::process::Pid::from_raw);
+    if let Some(pid) = pid
+        && let Err(err) = rustix::process::kill_process(pid, rustix::process::Signal::TERM)
+    {
+        warn!(%err, "cannot send SIGTERM");
+    }
 }
 
 #[cfg(test)]
@@ -945,7 +1209,9 @@ mod tests {
             }
         });
         let started = Instant::now();
-        let err = wait_http(&url, Duration::from_secs(1)).await.unwrap_err();
+        let err = wait_http(&url, Duration::from_secs(1), || Ok(()))
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("did not answer"), "{err}");
         let took = started.elapsed();
         assert!(

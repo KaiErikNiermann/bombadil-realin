@@ -310,6 +310,22 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
     } else {
         eprintln!("run folder: {}", outcome.run_dir.display());
     }
+    for problem in &outcome.problems {
+        let level = if problem.fatal { "error" } else { "warning" };
+        let times = if problem.count > 1 {
+            format!(" ({} times)", problem.count)
+        } else {
+            String::new()
+        };
+        eprintln!("{level}: {}{times}", problem.message);
+    }
+    if outcome.failed {
+        eprintln!(
+            "error: the run failed because of the errors above, so its result cannot be trusted (Bombadil's exit code was {}); see run.json",
+            outcome.exit_code
+        );
+        return Ok(ExitCode::from(EXIT_HARNESS));
+    }
     Ok(ExitCode::from(u8::try_from(outcome.exit_code).unwrap_or(1)))
 }
 
@@ -360,6 +376,7 @@ async fn run_proxy(args: ProxyArgs) -> Result<ExitCode> {
             display: args.display,
             event_log: args.event_log,
             page_events: args.page_events,
+            problems: realin::health::Problems::default(),
             cookie: None,
             eis_bus: args.eis_bus,
         },

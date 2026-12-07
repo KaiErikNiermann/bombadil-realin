@@ -36,6 +36,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tracing::{info, warn};
 
 use crate::eis::EisPointer;
+use crate::health::Problems;
 use crate::keys::{KeyEventParams, KeyTranslation, TextPiece, translate_key, translate_text};
 use crate::translate::{DomEvent, MouseEventParams, ScreenPoint, Step, Translation, translate};
 use crate::xinput::{Pointer, XCookie, XTestPointer};
@@ -79,6 +80,8 @@ pub struct ProxyConfig {
     pub eis_bus: Option<String>,
     /// Where to append what pages post to the event sink path (`/__realin/log`), if anywhere.
     pub page_events: Option<PathBuf>,
+    /// Where the proxy records input it could not carry out and connections that broke.
+    pub problems: Problems,
 }
 
 /// Installed in every document of every page session the proxy injects into. It counts
@@ -96,7 +99,8 @@ const INPUT_METHODS: [&str; 3] = [
     "Input.dispatchKeyEvent",
     "Input.insertText",
 ];
-const WAIT_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long the proxy waits for the page to see an injected event.
+pub const WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const CALIBRATION_POINT: ScreenPoint = (37, 41);
@@ -145,6 +149,12 @@ impl ProxyHandle {
     #[must_use]
     pub fn url(&self) -> String {
         format!("http://{}", self.addr)
+    }
+
+    /// Whether the proxy has stopped on its own (it runs until [`Self::shutdown`]).
+    #[must_use]
+    pub fn finished(&self) -> bool {
+        self.task.is_finished()
     }
 
     /// Stop accepting connections and wait briefly for open ones to end.
@@ -431,8 +441,15 @@ async fn devtools(State(shared): State<Arc<Shared>>, uri: Uri, ws: WebSocketUpgr
         .max_frame_size(usize::MAX)
         .on_upgrade(move |socket| async move {
             info!(%url, "bridging");
+            let problems = shared.config.problems.clone();
             if let Err(err) = bridge(shared, socket, &url).await {
                 warn!(%err, "bridge ended with an error");
+                problems.record(
+                    "proxy",
+                    format!("the connection between Bombadil and Chrome broke: {err:#}"),
+                    false,
+                    None,
+                );
             }
         })
 }
@@ -527,6 +544,7 @@ async fn bridge(shared: Arc<Shared>, down: WebSocket, url: &str) -> Result<()> {
                 Ok(delivered) => delivered,
                 Err(err) => {
                     warn!(%err, "input event failed; forwarding it to Chrome instead");
+                    link.fall_back(&value, &err);
                     link.up_tx.send(value.to_string())?;
                     false
                 }
@@ -970,10 +988,43 @@ impl Link {
             Err(err) => {
                 warn!(%err, "cannot inject; forwarding the event over CDP");
                 event["error"] = json!(err.to_string());
+                event["fell_back"] = json!(true);
+                self.shared.config.problems.record(
+                    "input",
+                    format!(
+                        "some mouse events have no {} equivalent and went to Chrome over CDP; see `error` in input.jsonl",
+                        self.shared.config.mode.as_str()
+                    ),
+                    false,
+                    None,
+                );
                 self.forward(value, std::mem::take(event))?;
                 Ok(None)
             }
         }
+    }
+
+    /// Record an input event that could not be carried out on the input route, before it goes to
+    /// Chrome over CDP: a line in `input.jsonl` and a fatal problem, since from here on the run
+    /// is not testing with real input.
+    fn fall_back(&self, value: &Value, err: &anyhow::Error) {
+        let mode = self.shared.config.mode.as_str();
+        self.shared.log.write(json!({
+            "kind": "cdp",
+            "mode": mode,
+            "method": value.get("method"),
+            "params": value.get("params"),
+            "error": format!("{err:#}"),
+            "fell_back": true,
+        }));
+        self.shared.config.problems.record(
+            "input",
+            format!(
+                "{mode} input could not be carried out, so events went to Chrome over CDP instead; see `error` in input.jsonl"
+            ),
+            true,
+            None,
+        );
     }
 
     /// Log `event` and send `value` on to Chrome as it is.
@@ -1068,6 +1119,7 @@ mod tests {
                 cookie: None,
                 eis_bus: None,
                 page_events: None,
+                problems: Problems::default(),
             },
             TcpListener::bind("127.0.0.1:0").await.unwrap(),
         )
@@ -1109,6 +1161,56 @@ mod tests {
         assert_eq!(
             pacer.wait_before(t0 + Duration::from_secs(1)),
             Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn a_fallback_to_cdp_is_logged_counted_and_fatal() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("input.jsonl");
+        let problems = Problems::default();
+        let config = ProxyConfig {
+            upstream: "127.0.0.1:9".parse().unwrap(),
+            mode: InputMode::X11,
+            display: None,
+            event_log: Some(log),
+            cookie: None,
+            eis_bus: None,
+            page_events: None,
+            problems: problems.clone(),
+        };
+        let shared = Arc::new(Shared {
+            log: EventLog::open(config.event_log.as_ref()).unwrap(),
+            page_events: PageEvents::open(None).unwrap(),
+            pointer: None,
+            http: reqwest::Client::new(),
+            config,
+        });
+        let (up_tx, _up_rx) = mpsc::unbounded_channel();
+        let (down_tx, _down_rx) = mpsc::unbounded_channel();
+        let (input_tx, _input_rx) = mpsc::unbounded_channel();
+        let link = Link {
+            shared,
+            up_tx,
+            down_tx,
+            input_tx,
+            known_sessions: StdMutex::default(),
+            pending: StdMutex::default(),
+            next_id: AtomicU64::new(PRIVATE_ID_BASE),
+            sessions: Mutex::default(),
+        };
+        let event = json!({"id": 7, "method": "Input.dispatchMouseEvent", "params": {"type": "mousePressed"}});
+        for _ in 0..2 {
+            link.fall_back(&event, &anyhow!("the X connection broke"));
+        }
+        std::fs::write(dir.path().join("bombadil.log"), "").unwrap();
+        let summary = crate::report::summarise(dir.path()).unwrap();
+        assert_eq!(summary.fell_back, 2);
+        let list = problems.snapshot();
+        assert_eq!(list.len(), 1, "{list:?}");
+        assert_eq!(
+            (list[0].source.as_str(), list[0].fatal, list[0].count),
+            ("input", true, 2)
         );
     }
 

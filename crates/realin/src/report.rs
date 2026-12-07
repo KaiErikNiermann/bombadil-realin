@@ -38,6 +38,8 @@ pub struct RunSummary {
     pub dblclicks: u64,
     /// Injected mouse events the page did not see in time.
     pub undelivered: u64,
+    /// Events that could not be carried out on the input route and went to Chrome over CDP.
+    pub fell_back: u64,
 }
 
 #[derive(Deserialize)]
@@ -57,6 +59,8 @@ struct PageEvent {
 struct InputEvent {
     mode: Option<String>,
     delivered: Option<bool>,
+    #[serde(default)]
+    fell_back: bool,
 }
 
 /// Summarise one run folder.
@@ -106,6 +110,7 @@ pub fn summarise(run_dir: &Path) -> Result<RunSummary> {
             summary.input = event.mode;
         }
         summary.undelivered += u64::from(event.delivered == Some(false));
+        summary.fell_back += u64::from(event.fell_back);
     }
     Ok(summary)
 }
@@ -144,6 +149,7 @@ pub fn table(summaries: &[RunSummary]) -> String {
         "clicks by detail",
         "dblclick",
         "undelivered",
+        "fell back to CDP",
     ]);
     for s in summaries {
         table.add_row([
@@ -154,6 +160,7 @@ pub fn table(summaries: &[RunSummary]) -> String {
             fmt(&s.click_details),
             s.dblclicks.to_string(),
             s.undelivered.to_string(),
+            s.fell_back.to_string(),
         ]);
     }
     table.to_string()
@@ -188,7 +195,8 @@ mod tests {
             dir.path().join("input.jsonl"),
             "{\"kind\":\"calibration\"}\n\
              {\"kind\":\"cdp\",\"mode\":\"x11\",\"delivered\":true}\n\
-             {\"kind\":\"cdp\",\"mode\":\"x11\",\"delivered\":false}\n",
+             {\"kind\":\"cdp\",\"mode\":\"x11\",\"delivered\":false}\n\
+             {\"kind\":\"cdp\",\"mode\":\"x11\",\"error\":\"lost\",\"fell_back\":true}\n",
         )
         .unwrap();
         let s = summarise(dir.path()).unwrap();
@@ -207,7 +215,7 @@ mod tests {
             BTreeMap::from([("noUncaughtExceptions".into(), 1)])
         );
         assert_eq!(s.click_details, BTreeMap::from([(1, 1), (3, 1)]));
-        assert_eq!((s.dblclicks, s.undelivered), (1, 1));
+        assert_eq!((s.dblclicks, s.undelivered, s.fell_back), (1, 1, 1));
         assert_eq!(s.input.as_deref(), Some("x11"));
     }
 
