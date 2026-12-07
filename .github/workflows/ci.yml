@@ -168,10 +168,15 @@ jobs:
         run: cargo deny check
 
   ts:
-    name: TypeScript (types, unit tests)
+    name: TypeScript (types, unit tests, node ${{ matrix.node }})
     needs: changes
     if: needs.changes.outputs.ts == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The package's engines field says 22 or later.
+        node: [22, 24]
     steps:
       - uses: actions/checkout@v7
 
@@ -187,7 +192,7 @@ jobs:
 
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version: ${{ matrix.node }}
           cache: pnpm
 
       - name: System libraries
@@ -203,7 +208,7 @@ jobs:
         run: just test-ts
 
   # The demo through the cdp and x11 routes in headed Chrome on Xvfb. The wayland route
-  # needs KWin 6.1 or later, which the runner image does not have, so it is not run here.
+  # needs KWin, which the runner image does not include; installing it here is untried.
   e2e:
     name: End to end (Xvfb, Chrome)
     needs: changes
