@@ -34,6 +34,7 @@ jobs:
     outputs:
       rust: ${{ github.event_name == 'workflow_dispatch' || github.event.created == true || steps.filter.outputs.rust == 'true' }}
       ts: ${{ github.event_name == 'workflow_dispatch' || github.event.created == true || steps.filter.outputs.ts == 'true' }}
+      code: ${{ github.event_name == 'workflow_dispatch' || github.event.created == true || steps.code.outputs.code == 'true' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -53,8 +54,11 @@ jobs:
               - '.github/workflows/ci.yml'
             ts:
               # The package's tests and the e2e run the realin binary, so the Rust
-              # sources are inputs here too.
-              - 'packages/**'
+              # sources are inputs here too. The package README is not.
+              - 'packages/bombadil-realin/src/**'
+              - 'packages/bombadil-realin/test/**'
+              - 'packages/bombadil-realin/package.json'
+              - 'packages/bombadil-realin/tsconfig*.json'
               - 'examples/**'
               - 'crates/**'
               - 'Cargo.toml'
@@ -70,10 +74,26 @@ jobs:
               - 'Justfile'
               - '.github/workflows/ci.yml'
 
-  # Unfiltered: formatting, lint, the project's semgrep rules and copy detection take
-  # about a minute together and cover every file.
+      # Anything but prose and the docs site (which docs.yml checks): a file counts only
+      # when it matches every pattern, so each negation removes files.
+      - uses: dorny/paths-filter@v4.0.3
+        id: code
+        with:
+          predicate-quantifier: every
+          filters: |
+            code:
+              - '**'
+              - '!**/*.md'
+              - '!docs/**'
+              - '!.github/workflows/docs.yml'
+              - '!.copier-answers.docs.yml'
+
+  # Formatting, lint, the project's semgrep rules and copy detection, over every source
+  # file: about a minute, skipped only when a change is prose or the docs site alone.
   lint:
     name: Format, lint, rules, copies
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
