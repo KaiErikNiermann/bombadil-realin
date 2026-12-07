@@ -408,25 +408,35 @@ async fn probe(input: InputMode, checks: &[Check], opts: &Options) -> Check {
         c.detail = format!("not started: {} failed", blocked.join(", "));
         return c;
     };
-    let dir = opts.work_dir.join(format!(
-        "realin-doctor-{}-{}",
-        std::process::id(),
-        input.as_str()
-    ));
-    if let Err(err) = std::fs::create_dir_all(&dir) {
-        return c.fail(format!("cannot create {}: {err}", dir.display()));
-    }
-    c.path = Some(dir.clone());
-    let started = std::time::Instant::now();
-    match tokio::time::timeout(PROBE_LIMIT, start_route(input, &chrome, &dir)).await {
-        Ok(Ok(())) => {
-            let _ = std::fs::remove_dir_all(&dir);
-            c.path = None;
-            c.detail = format!("started in {:.1} s", started.elapsed().as_secs_f64());
-            c
+    // A fresh folder with a random name, created owner-only and refused if the name exists,
+    // so nothing another user prepares in a shared temporary folder can take the cookie or
+    // Chrome's profile.
+    // tempfile's folders are mode 777 less the umask unless told otherwise (3.27 `lib.rs`).
+    let made = tempfile::Builder::new()
+        .prefix(&format!("realin-doctor-{}-", input.as_str()))
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in(&opts.work_dir);
+    let folder = match made {
+        Ok(folder) => folder,
+        Err(err) => {
+            return c.fail(format!(
+                "cannot create a probe folder in {}: {err}",
+                opts.work_dir.display()
+            ));
         }
+    };
+    let started = std::time::Instant::now();
+    let result =
+        tokio::time::timeout(PROBE_LIMIT, start_route(input, &chrome, folder.path())).await;
+    if matches!(result, Ok(Ok(()))) {
+        c.detail = format!("started in {:.1} s", started.elapsed().as_secs_f64());
+        return c;
+    }
+    let dir = folder.keep();
+    c.path = Some(dir.clone());
+    match result {
         Ok(Err(err)) => c.fail(format!("{err:#}; logs kept in {}", dir.display())),
-        Err(_) => c.fail(format!(
+        _ => c.fail(format!(
             "did not start within {} s; logs kept in {}",
             PROBE_LIMIT.as_secs(),
             dir.display()

@@ -166,6 +166,10 @@ fn live_probes_start_cdp_and_keep_the_logs_of_an_x11_probe_that_fails() {
         "{report:#}"
     );
     let kept = std::path::Path::new(x11["path"].as_str().expect("the kept folder"));
+    let mode = std::os::unix::fs::PermissionsExt::mode(
+        &kept.metadata().expect("kept folder").permissions(),
+    );
+    assert_eq!(mode & 0o777, 0o700, "{} is not owner-only", kept.display());
     assert!(
         kept.join("chrome.log").is_file(),
         "{} was not kept",
