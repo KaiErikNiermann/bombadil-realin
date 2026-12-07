@@ -94,8 +94,9 @@ check: check-rust check-ts test-ts check-semgrep check-dupes
 # --- Runs ---
 
 # Run SPEC against URL (a path under examples/pages) with mouse input through `cdp` or `x11`
+[positional-arguments]
 run url spec input="x11" time="60s" *flags: build-rust
-    "{{ binary_link }}" run "{{ url }}" "{{ spec }}" --serve examples/pages --runs-dir "{{ runs }}" --input "{{ input }}" --time-limit "{{ time }}" {{ flags }}
+    "{{ binary_link }}" run "$1" "$2" --serve examples/pages --runs-dir "{{ runs }}" --input "$3" --time-limit "$4" "${@:5}"
 
 # The demo: the bugged page through CDP and X11, the fixed page through X11, then a summary
 demo time="60s": build-rust
