@@ -6,6 +6,7 @@
 //! - [`harness`]: Xvfb, headed Chrome, a page server and Bombadil for one run.
 //! - [`report`]: summaries of run folders.
 
+pub mod clicks;
 pub mod harness;
 pub mod options;
 pub mod proxy;

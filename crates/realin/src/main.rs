@@ -25,6 +25,7 @@ fn default_run_name(url: &str, input: InputMode, now: SystemTime) -> String {
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
+use realin::clicks::{self, ClickOptions};
 use realin::harness::{self, RunOptions};
 use realin::options::{SHORT_TIME_LIMIT, TimeLimit, parse_display, parse_viewport_side};
 use realin::proxy::{self, InputMode, ProxyConfig};
@@ -57,6 +58,27 @@ enum Command {
     Proxy(ProxyArgs),
     /// Summarise run folders.
     Report(ReportArgs),
+    /// Measure when Chrome counts two X11 presses as one multi-click (gap and distance).
+    Clicks(ClicksArgs),
+}
+
+#[derive(Args)]
+struct ClicksArgs {
+    /// Folder that holds run folders.
+    #[arg(long, env = "REALIN_RUNS_DIR", default_value = "realin-runs")]
+    runs_dir: PathBuf,
+    /// Run folder name (default: time, process id and `clicks`).
+    #[arg(long)]
+    name: Option<String>,
+    /// How often each gap and offset is tried.
+    #[arg(long, default_value = "3", value_parser = clap::value_parser!(u16).range(1..=20))]
+    repeat: u16,
+    /// Chrome binary (default: `REALIN_CHROME`, then `PATH`).
+    #[arg(long)]
+    chrome: Option<PathBuf>,
+    /// Print the thresholds and every case as JSON.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -169,6 +191,7 @@ async fn dispatch(command: Command) -> Result<ExitCode> {
     match command {
         Command::Run(args) => run(args).await,
         Command::Proxy(args) => run_proxy(args).await,
+        Command::Clicks(args) => clicks(args).await,
         Command::Report(args) => {
             let summaries = args
                 .runs
@@ -183,6 +206,59 @@ async fn dispatch(command: Command) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn check_run_name(name: &str) -> Result<()> {
+    if name.contains('/') || name == ".." || name == "." || name.is_empty() {
+        bail!("run name {name:?} must be a plain folder name");
+    }
+    Ok(())
+}
+
+async fn clicks(args: ClicksArgs) -> Result<ExitCode> {
+    let name = args.name.unwrap_or_else(|| {
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        format!("{secs}-{}-clicks", std::process::id())
+    });
+    check_run_name(&name)?;
+    let opts = ClickOptions {
+        run_dir: std::path::absolute(args.runs_dir.join(name))?,
+        chrome: match args.chrome {
+            Some(path) => path,
+            None => harness::find_chrome()?,
+        },
+        repeat: usize::from(args.repeat),
+    };
+    let report = clicks::measure(&opts).await?;
+    if args.json {
+        println!("{}", serde_json::to_string(&report)?);
+    } else {
+        let line = |what: &str, unit: &str, b: &clicks::Bracket| {
+            let show =
+                |v: Option<f64>| v.map_or_else(|| "none".to_owned(), |v| format!("{v}{unit}"));
+            let clean = if b.is_clean() {
+                ""
+            } else {
+                " (overlap: counted and not counted mix)"
+            };
+            println!(
+                "{what}: counted up to {}, not counted from {}{clean}",
+                show(b.largest_counted),
+                show(b.smallest_not_counted)
+            );
+        };
+        line("gap between presses", " ms", &report.interval_ms);
+        line("horizontal offset", " px", &report.distance_x_px);
+        line("vertical offset", " px", &report.distance_y_px);
+        eprintln!(
+            "{} cases; run folder: {}",
+            report.outcomes.len(),
+            opts.run_dir.display()
+        );
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn run(args: RunArgs) -> Result<ExitCode> {
@@ -201,9 +277,7 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
     let name = args
         .name
         .unwrap_or_else(|| default_run_name(&args.url, args.input, SystemTime::now()));
-    if name.contains('/') || name == ".." || name.is_empty() {
-        bail!("run name {name:?} must be a plain folder name");
-    }
+    check_run_name(&name)?;
     let opts = RunOptions {
         url: args.url,
         serve: args.serve,

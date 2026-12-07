@@ -117,6 +117,10 @@ probe time="45s": build-rust
     just run probe.html examples/specs/probe.ts x11 "{{ time }}" --name probe-x11
     just report "{{ runs }}"/probe-{cdp,x11}
 
+# Measure when Chrome counts two X11 presses as one multi-click (gap and offset)
+clicks repeat="3": build-rust
+    "{{ binary_link }}" clicks --runs-dir "{{ runs }}" --repeat "{{ repeat }}"
+
 # Step the wall clock (sudo) during a demo run; mode flip (+-step s each second) or hold
 clock-step step="5" time="30" mode="flip": build-rust
     scripts/clock-step/run.sh "{{ step }}" "{{ time }}" "{{ mode }}"
