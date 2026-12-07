@@ -32,8 +32,8 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      rust: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.rust == 'true' }}
-      ts: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.ts == 'true' }}
+      rust: ${{ github.event_name == 'workflow_dispatch' || github.event.created == true || steps.filter.outputs.rust == 'true' }}
+      ts: ${{ github.event_name == 'workflow_dispatch' || github.event.created == true || steps.filter.outputs.ts == 'true' }}
     steps:
       - uses: actions/checkout@v7
 
