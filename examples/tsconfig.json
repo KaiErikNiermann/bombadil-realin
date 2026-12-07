@@ -1,5 +1,5 @@
 {
   "extends": "../tsconfig.base.json",
-  "compilerOptions": { "noEmit": true, "lib": ["es2023", "dom"], "types": [] },
+  "compilerOptions": { "noEmit": true, "allowImportingTsExtensions": true, "lib": ["es2023", "dom"], "types": [] },
   "include": ["specs"]
 }

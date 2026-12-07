@@ -4,14 +4,14 @@
  */
 import { always } from "@antithesishq/bombadil";
 import { type ActionTemplate, actions, extract, getFingerprint, weighted } from "@antithesishq/bombadil/browser";
+import { centre } from "./point.ts";
 
 const targets = extract((s) =>
   [...s.document.querySelectorAll("button, #box")].map((element) => {
-    const r = element.getBoundingClientRect();
     return {
       id: element.id,
       fingerprint: getFingerprint(element),
-      point: { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) },
+      point: centre(element),
     };
   }),
 );

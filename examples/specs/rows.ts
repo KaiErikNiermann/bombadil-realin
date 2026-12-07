@@ -4,15 +4,15 @@
  */
 import { always } from "@antithesishq/bombadil";
 import { type ActionTemplate, actions, extract, getFingerprint, weighted } from "@antithesishq/bombadil/browser";
+import { centre } from "./point.ts";
 
 export { noUncaughtExceptions } from "@antithesishq/bombadil/browser/defaults/properties";
 
 const rows = extract((s) =>
   [...(s.document.querySelector("#rows")?.children ?? [])].map((element) => {
-    const r = element.getBoundingClientRect();
     return {
       fingerprint: getFingerprint(element),
-      point: { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) },
+      point: centre(element),
       selected: element.classList.contains("selected"),
       editing: element.querySelector("input") !== null,
     };
