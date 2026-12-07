@@ -1,0 +1,9 @@
+LOG.md
+.env
+.remember/
+.scratch/
+node_modules
+__pycache__/
+*.pyc
+.artifacts/
+.upstream-issues/

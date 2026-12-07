@@ -1,0 +1,8 @@
+{
+  "name": "bombadil-realin",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@antithesishq/bombadil": "0.8.1"
+  }
+}
