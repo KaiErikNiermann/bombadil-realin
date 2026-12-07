@@ -189,44 +189,34 @@ pub async fn run(opts: &RunOptions) -> Result<RunOutcome> {
         .with_context(|| format!("cannot create run folder {}", opts.run_dir.display()))?;
     let started = Instant::now();
 
-    // Without an auth file Xvfb lets every local user read the screen and inject input.
-    let cookie = XCookie::generate()?;
-    let authority = opts.run_dir.join("xauthority");
-    cookie.write_authority(&authority)?;
-    let mut xvfb = Xvfb::start(opts.width, opts.height, &authority).await?;
+    let desktop = Desktop::start(&DesktopOptions {
+        run_dir: &opts.run_dir,
+        width: opts.width,
+        height: opts.height,
+        chrome: &opts.chrome,
+        serve: opts.serve.as_deref(),
+        start_url: None,
+    })
+    .await?;
     let result = async {
-        let pages = match &opts.serve {
-            Some(dir) => Some(serve_pages(dir, &opts.run_dir.join("page-events.jsonl")).await?),
-            None => None,
-        };
-        let url = resolve_url(&opts.url, pages.as_ref().map(|p| p.addr))?;
-        let chrome_port = free_port()?;
-        let mut chrome = Chrome::start(opts, &xvfb.display, &authority, chrome_port).await?;
-        let proxy_result = async {
-            let proxy = proxy::start(
-                ProxyConfig {
-                    upstream: SocketAddr::from((Ipv4Addr::LOCALHOST, chrome_port)),
-                    mode: opts.input,
-                    display: Some(xvfb.display.clone()),
-                    event_log: Some(opts.run_dir.join("input.jsonl")),
-                    cookie: Some(cookie.clone()),
-                },
-                TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?,
-            )?;
-            info!(display = %xvfb.display, input = opts.input.as_str(), run_dir = %opts.run_dir.display(), "starting bombadil");
-            let code = run_bombadil(opts, &url, &proxy.url()).await;
-            proxy.shutdown().await;
-            Ok::<_, anyhow::Error>((code?, url))
-        }
-        .await;
-        chrome.stop().await;
-        if let Some(pages) = pages {
-            pages.task.abort();
-        }
-        proxy_result
+        let url = resolve_url(&opts.url, desktop.pages_addr())?;
+        let proxy = proxy::start(
+            ProxyConfig {
+                upstream: SocketAddr::from((Ipv4Addr::LOCALHOST, desktop.chrome_port)),
+                mode: opts.input,
+                display: Some(desktop.display.clone()),
+                event_log: Some(opts.run_dir.join("input.jsonl")),
+                cookie: Some(desktop.cookie.clone()),
+            },
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?,
+        )?;
+        info!(display = %desktop.display, input = opts.input.as_str(), run_dir = %opts.run_dir.display(), "starting bombadil");
+        let code = run_bombadil(opts, &url, &proxy.url()).await;
+        proxy.shutdown().await;
+        Ok::<_, anyhow::Error>((code?, url))
     }
     .await;
-    xvfb.stop().await;
+    desktop.stop().await;
     let (exit_code, url) = result?;
 
     let outcome = RunOutcome {
@@ -320,6 +310,93 @@ impl Group {
     }
 }
 
+/// What a [`Desktop`] starts.
+pub(crate) struct DesktopOptions<'a> {
+    pub run_dir: &'a Path,
+    pub width: u16,
+    pub height: u16,
+    pub chrome: &'a Path,
+    /// A folder to serve, with the event sink, into `page-events.jsonl` in the run folder.
+    pub serve: Option<&'a Path>,
+    /// The page Chrome opens, a path under `serve` or an absolute URL (default: a blank page).
+    pub start_url: Option<&'a str>,
+}
+
+/// A private Xvfb display, an optional page server and headed Chrome on that display.
+///
+/// Without an auth file Xvfb lets every local user read the screen and inject input, so the
+/// display takes a random cookie from an owner-only file in the run folder.
+pub(crate) struct Desktop {
+    pub cookie: XCookie,
+    pub display: String,
+    pub chrome_port: u16,
+    pages: Option<Pages>,
+    xvfb: Xvfb,
+    chrome: Chrome,
+}
+
+impl Desktop {
+    pub async fn start(opts: &DesktopOptions<'_>) -> Result<Self> {
+        let cookie = XCookie::generate()?;
+        let authority = opts.run_dir.join("xauthority");
+        cookie.write_authority(&authority)?;
+        let mut xvfb = Xvfb::start(opts.width, opts.height, &authority).await?;
+        let rest = async {
+            let pages = match opts.serve {
+                Some(dir) => Some(serve_pages(dir, &opts.run_dir.join("page-events.jsonl")).await?),
+                None => None,
+            };
+            let chrome = async {
+                let url = match opts.start_url {
+                    Some(url) => resolve_url(url, pages.as_ref().map(|p| p.addr))?,
+                    None => "about:blank".to_owned(),
+                };
+                let port = free_port()?;
+                let chrome = Chrome::start(opts, &xvfb.display, &authority, port, &url).await?;
+                Ok::<_, anyhow::Error>((chrome, port))
+            }
+            .await;
+            match chrome {
+                Ok((chrome, port)) => Ok((pages, chrome, port)),
+                Err(err) => {
+                    if let Some(pages) = pages {
+                        pages.task.abort();
+                    }
+                    Err(err)
+                }
+            }
+        }
+        .await;
+        match rest {
+            Ok((pages, chrome, chrome_port)) => Ok(Self {
+                cookie,
+                display: xvfb.display.clone(),
+                chrome_port,
+                pages,
+                xvfb,
+                chrome,
+            }),
+            Err(err) => {
+                xvfb.stop().await;
+                Err(err)
+            }
+        }
+    }
+
+    /// The page server's address, when the desktop serves a folder.
+    pub fn pages_addr(&self) -> Option<SocketAddr> {
+        self.pages.as_ref().map(|p| p.addr)
+    }
+
+    pub async fn stop(mut self) {
+        self.chrome.stop().await;
+        if let Some(pages) = self.pages.take() {
+            pages.task.abort();
+        }
+        self.xvfb.stop().await;
+    }
+}
+
 struct Xvfb {
     group: Group,
     display: String,
@@ -369,10 +446,16 @@ struct Chrome {
 }
 
 impl Chrome {
-    async fn start(opts: &RunOptions, display: &str, authority: &Path, port: u16) -> Result<Self> {
+    async fn start(
+        opts: &DesktopOptions<'_>,
+        display: &str,
+        authority: &Path,
+        port: u16,
+        url: &str,
+    ) -> Result<Self> {
         let profile = opts.run_dir.join("profile");
         let log = std::fs::File::create(opts.run_dir.join("chrome.log"))?;
-        let child = Command::new(&opts.chrome)
+        let child = Command::new(opts.chrome)
             .arg(format!("--remote-debugging-port={port}"))
             .arg(format!("--user-data-dir={}", profile.display()))
             .args([
@@ -386,7 +469,7 @@ impl Chrome {
                 "--window-position=0,0",
             ])
             .arg(format!("--window-size={},{}", opts.width, opts.height))
-            .arg("about:blank")
+            .arg(url)
             .env("DISPLAY", display)
             .env("XAUTHORITY", authority)
             .env_remove("WAYLAND_DISPLAY")
