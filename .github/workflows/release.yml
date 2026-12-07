@@ -1,0 +1,67 @@
+name: Release binaries
+
+# Builds the realin binary for each platform the npm package supports and attaches it to
+# the GitHub release. Publishing the npm package is a separate step (see the README).
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and attach binaries to, such as v0.1.0
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  build:
+    name: realin-linux-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfaketime libxkbcommon-dev
+
+      # Releases are cut from tags, which may not have gone through CI, so the Rust tests
+      # run again on each platform before anything is attached.
+      - name: Tests
+        run: cargo test --locked
+        env:
+          REALIN_LIBFAKETIME: /usr/lib/${{ matrix.arch == 'x64' && 'x86_64' || 'aarch64' }}-linux-gnu/faketime/libfaketimeMT.so.1
+
+      - name: Build
+        run: cargo build --locked --release
+
+      - name: Package
+        run: |
+          name="realin-linux-${{ matrix.arch }}"
+          cp target/release/realin "$name"
+          strip "$name"
+          ./"$name" --version
+          tar czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+
+      - name: Attach to the release
+        run: gh release upload "$TAG" "realin-linux-${{ matrix.arch }}.tar.gz" "realin-linux-${{ matrix.arch }}.tar.gz.sha256" --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}

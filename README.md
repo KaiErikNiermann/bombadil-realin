@@ -123,6 +123,8 @@ Cargo's target folder, the npm package store and run folders go under `$REALIN_A
 - TypeScript: strict `tsconfig` (`noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noImplicitOverride`), ESLint with typescript-eslint's strict type-checked rules, sonarjs, unicorn and security, vitest (`just check-ts`, `just test-ts`). The example specs are type-checked against Bombadil's own types.
 - `just check` runs all of the above and is the pre-push gate (`scripts/checks.sh`).
 - `just test-e2e` runs the demo through both input routes in a browser (about 25 s) and checks that only X11 input fails, and that the fixed page meets triple clicks without failing.
+- CI (`.github/workflows/ci.yml`) runs the same gate split by area: formatting, ESLint, the semgrep rules and copy detection on every change, and the Rust job, the TypeScript job and the e2e demo (cdp and x11 on Xvfb) only when their inputs changed. The `wayland` route is not run in CI: the runner image has no KWin 6.1.
+- Releases: `just release patch` bumps, checks, tags and pushes; `just gh-release NOTES.md` publishes the GitHub release; `release.yml` then attaches `realin-linux-x64` and `realin-linux-arm64` to it, and `just watch-release` waits for both.
 
 ## Limits
 

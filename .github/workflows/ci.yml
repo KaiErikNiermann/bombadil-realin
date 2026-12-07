@@ -1,0 +1,228 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or PR supersedes the run in flight.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NODE_VERSION: 24
+  CARGO_TERM_COLOR: always
+  # Ubuntu's libfaketime, for the stepped-clock tests.
+  REALIN_LIBFAKETIME: /usr/lib/x86_64-linux-gnu/faketime/libfaketimeMT.so.1
+
+jobs:
+  # Which parts of the repo a push or PR touches, so each job runs only when it can be
+  # affected. A skipped job still reports, so no required check is left pending. Manual
+  # runs and the first push of a branch run everything.
+  changes:
+    name: Changed paths
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.rust == 'true' }}
+      ts: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.ts == 'true' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        with:
+          # What each group of jobs reads, directly or through tooling. When unsure whether a
+          # path matters, it goes in: a missed trigger lands a broken change green.
+          filters: |
+            rust:
+              - 'crates/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'deny.toml'
+              - 'clippy.toml'
+              - 'Justfile'
+              - '.github/workflows/ci.yml'
+            ts:
+              # The package's tests and the e2e run the realin binary, so the Rust
+              # sources are inputs here too.
+              - 'packages/**'
+              - 'examples/**'
+              - 'crates/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - 'tsconfig.json'
+              - 'tsconfig.base.json'
+              - 'eslint.config.js'
+              - 'vitest.config.ts'
+              - 'knip.jsonc'
+              - 'Justfile'
+              - '.github/workflows/ci.yml'
+
+  # Unfiltered: formatting, lint, the project's semgrep rules and copy detection take
+  # about a minute together and cover every file.
+  lint:
+    name: Format, lint, rules, copies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - uses: taiki-e/install-action@v2.90.16
+        with:
+          tool: just@1.59.0
+
+      - uses: pnpm/action-setup@v6.1.1
+
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install semgrep
+        run: pip install semgrep==1.186.0
+
+      - name: rustfmt
+        run: cargo fmt --all --check
+
+      - name: ESLint
+        run: pnpm exec eslint .
+
+      - name: Semgrep rules and scan
+        run: just check-semgrep
+
+      - name: Copy detection
+        run: just check-dupes
+
+  rust:
+    name: Rust (clippy, tests, cargo-deny)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2.9.3
+
+      # cargo-deny pinned: 0.22 changed the default of `unmaintained`, so an unpinned
+      # run can disagree with a local one.
+      - uses: taiki-e/install-action@v2.90.16
+        with:
+          tool: cargo-deny@0.20.2
+
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfaketime libxkbcommon-dev
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked
+
+      - name: cargo-deny
+        run: cargo deny check
+
+  ts:
+    name: TypeScript (types, unit tests)
+    needs: changes
+    if: needs.changes.outputs.ts == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2.9.3
+
+      - uses: taiki-e/install-action@v2.90.16
+        with:
+          tool: just@1.59.0
+
+      - uses: pnpm/action-setup@v6.1.1
+
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type check the package and the example specs
+        run: pnpm run typecheck && pnpm exec tsc -p .
+
+      - name: Unit tests
+        run: just test-ts
+
+  # The demo through the cdp and x11 routes in headed Chrome on Xvfb. The wayland route
+  # needs KWin 6.1 or later, which the runner image does not have, so it is not run here.
+  e2e:
+    name: End to end (Xvfb, Chrome)
+    needs: changes
+    if: needs.changes.outputs.ts == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2.9.3
+
+      - uses: taiki-e/install-action@v2.90.16
+        with:
+          tool: just@1.59.0
+
+      - uses: pnpm/action-setup@v6.1.1
+
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: System packages
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libxkbcommon-dev
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Chrome
+        run: google-chrome --version
+
+      - name: Demo through both routes
+        run: just test-e2e
+
+      - name: Keep the run folders on failure
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: e2e-runs
+          path: .artifacts/runs/
+          retention-days: 7

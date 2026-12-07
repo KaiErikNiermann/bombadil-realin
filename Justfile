@@ -1,6 +1,9 @@
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 set dotenv-load
 
+# The repository on GitHub, named so gh never has to guess it.
+repo := "KaiErikNiermann/bombadil-realin"
+
 # Where Cargo's target folder, the npm package store and run folders go. Set REALIN_ARTIFACTS
 # (and CARGO_TARGET_DIR) in .env to put them on another disk.
 
@@ -140,6 +143,128 @@ report *dirs: build-rust
 # Delete every run folder
 clean-runs:
     rm -rf "{{ runs }}" && mkdir -p "{{ runs }}"
+
+# --- Versioning ---
+
+# Show the current version
+version:
+    @just _version
+
+# Internal: print the version from its source of truth, the npm package
+_version:
+    @node -p "require('./packages/bombadil-realin/package.json').version"
+
+# Internal: write the version into the npm package, the crate and Cargo.lock
+_sync-versions version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version="{{ version }}"
+    # The pnpm store settings this Justfile exports mean nothing to npm, which warns about them.
+    (cd packages/bombadil-realin && env -u npm_config_virtual_store_dir -u npm_config_package_import_method npm version "$version" --no-git-tag-version --allow-same-version >/dev/null)
+    sed -i "0,/^version = .*/s//version = \"$version\"/" crates/realin/Cargo.toml
+    cargo update -p realin --offline >/dev/null
+    echo "Synced every version to $version"
+
+# Internal: strip an optional leading 'v' and validate X.Y.Z[-pre] (prints it)
+_normalize-version version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    v="{{ version }}"
+    v="${v#v}"
+    if [[ ! "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+      echo "error: invalid version '{{ version }}', expected X.Y.Z (a leading v is allowed)" >&2
+      exit 1
+    fi
+    printf '%s' "$v"
+
+# Internal: the next version for a bump kind (major | minor | patch)
+_bumped kind:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    IFS='.' read -r major minor patch <<< "$(just _version | cut -d- -f1)"
+    case "{{ kind }}" in
+      major) echo "$((major + 1)).0.0" ;;
+      minor) echo "$major.$((minor + 1)).0" ;;
+      patch) echo "$major.$minor.$((patch + 1))" ;;
+      *) echo "error: bump kind must be major, minor or patch, not '{{ kind }}'" >&2; exit 1 ;;
+    esac
+
+# --- Release ---
+
+# Bump (major | minor | patch), check, commit, tag, push; then `just gh-release NOTES.md`
+release kind="patch":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just _clean-tree
+    just _release "$(just _bumped {{ kind }})"
+
+# Release an exact version (same steps as `release`)
+release-version version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just _clean-tree
+    just _release "$(just _normalize-version {{ version }})"
+
+# Internal: sync, check, commit, tag and push. On a failed check the bump stays in
+# place: fix it and re-run `just _release X.Y.Z`, or `git checkout -- .` to drop it.
+_release version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version="{{ version }}"
+    just _sync-versions "$version"
+    just check
+    git add -u
+    git commit -m "chore(release): $version"
+    git tag "v$version"
+    git push
+    git push origin "v$version"
+    echo "Tagged and pushed v$version. Next: just gh-release NOTES.md, then just watch-release"
+
+# Internal: refuse to release from a tree with uncommitted changes
+_clean-tree:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+      echo "error: commit or stash your changes first; a release commit holds only the version." >&2
+      exit 1
+    fi
+
+# Create the GitHub release for the current version; notes from a file, else a draft
+gh-release notes="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tag="v$(just _version)"
+    if [ -n "{{ notes }}" ]; then
+      gh release create "$tag" -R {{ repo }} --title "$tag" --notes-file "{{ notes }}"
+    else
+      gh release create "$tag" -R {{ repo }} --title "$tag" --notes "" --draft
+      echo "Created $tag as a draft: write its notes on GitHub, then publish it."
+    fi
+
+# Watch a release's binary build for its tag, then check both binaries are attached
+watch-release tag="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tag="{{ tag }}"
+    tag="${tag:-v$(just _version)}"
+    # The run is found by its tag, never as "the latest run": other pushes share the list.
+    run=""
+    for _ in $(seq 1 30); do
+      run=$(gh run list -R {{ repo }} --workflow release.yml --branch "$tag" -L 1 --json databaseId --jq '.[0].databaseId // empty')
+      [ -n "$run" ] && break
+      sleep 10
+    done
+    if [ -z "$run" ]; then echo "error: no release run for $tag after 5 minutes" >&2; exit 1; fi
+    gh run watch "$run" -R {{ repo }} --exit-status --interval 30
+    assets=$(gh release view "$tag" -R {{ repo }} --json assets --jq '[.assets[].name] | join(" ")')
+    for arch in x64 arm64; do
+      [[ " $assets " == *" realin-linux-$arch.tar.gz "* ]] || { echo "error: $tag has no realin-linux-$arch.tar.gz" >&2; exit 1; }
+    done
+    echo "$tag has both binaries attached"
+
+# Build and attach the binaries for an existing release tag again
+rerun-release tag:
+    gh workflow run release.yml -R {{ repo }} -f tag="{{ tag }}"
 
 # --- Backlog board ---
 #
