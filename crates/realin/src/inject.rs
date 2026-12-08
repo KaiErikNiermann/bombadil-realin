@@ -197,6 +197,11 @@ pub(crate) async fn calibrate(
     Ok(offset)
 }
 
+/// Milliseconds since `started`, to a tenth, for `waited_ms` in `input.jsonl`.
+pub(crate) fn waited_ms(started: Instant) -> f64 {
+    (started.elapsed().as_secs_f64() * 1e4).round() / 10.0
+}
+
 /// Appends one JSON object per line, with seconds since the log was opened as `t`; clones write
 /// to the same file on the same clock.
 #[derive(Clone)]

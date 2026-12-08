@@ -667,7 +667,7 @@ impl Link {
                 return Ok(true);
             }
         };
-        event["waited_ms"] = json!((started.elapsed().as_secs_f64() * 1e4).round() / 10.0);
+        event["waited_ms"] = json!(inject::waited_ms(started));
         event["delivered"] = json!(delivered);
         if !reply {
             event["from_page"] = json!(true);

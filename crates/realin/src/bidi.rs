@@ -2,11 +2,13 @@
 //!
 //! The proxy sits between a BiDi client (Bombadil's `bidi test-external`) and a browser's BiDi
 //! WebSocket, such as Firefox's `--remote-debugging-port`, and forwards every message unchanged,
-//! except `input.performActions` outside [`InputMode::Cdp`]. Its pointer moves, presses and
-//! releases and its key presses become [`Step`]s on the display the browser runs on, each
-//! carried out once the page has seen the one before, and the command is answered when all are
-//! done. Actions with no window-system equivalent (wheels, several input sources at once, moves
-//! relative to an element) go to the browser as they came.
+//! except input outside [`InputMode::Cdp`]: `input.performActions`, and Bombadil's text
+//! insertion (a `script.callFunction` of `document.execCommand("insertText")`, which is not
+//! input at all). Pointer moves, presses and releases, key presses and the text's characters
+//! become [`Step`]s on the display the browser runs on, each carried out once the page has seen
+//! the one before, and the command is answered when all are done. Actions with no window-system
+//! equivalent (wheels, several input sources at once, moves relative to an element) go to the
+//! browser as they came, and so do characters the keymap has no key for.
 //!
 //! The page probe ([`PROBE_SOURCE`]) is installed with `script.addPreloadScript` once the
 //! client's session starts, and into a document that loaded before that when the proxy first
@@ -26,7 +28,7 @@ use tokio::sync::{Mutex, mpsc};
 use tracing::warn;
 
 use crate::inject::{self, EventLog, PROBE_SOURCE, PacedPointer, Probe, Seen};
-use crate::keys::{translate_key_action, webdriver_key};
+use crate::keys::{TextPiece, translate_key_action, translate_text, webdriver_key};
 use crate::proxy::{InputMode, ProxyConfig, ProxyHandle, connect_pointer, local_clients_only};
 use crate::relay::{self, Ends, Wire};
 use crate::translate::{MouseButton, MouseEventParams, MouseEventType, Translation, translate};
@@ -34,6 +36,28 @@ use crate::translate::{MouseButton, MouseEventParams, MouseEventType, Translatio
 /// Reads the probe's counters as JSON text, so the reply is one string rather than BiDi's
 /// serialisation of an object.
 const SEEN_EXPRESSION: &str = "JSON.stringify(globalThis.__realinSeen ?? null)";
+
+/// The line that makes a `script.callFunction` Bombadil's `TypeText`, which inserts the text
+/// "without key events, like a paste" (`INSERT_TEXT_FUNCTION` in
+/// `lib/bombadil-bidi/src/actions.rs` on Bombadil's `bidi` branch at cfb7a60). Chrome's
+/// `Input.insertText` is the same over CDP, and both are typed as keys.
+const INSERT_TEXT_CALL: &str = r#"document.execCommand("insertText", false, text);"#;
+
+/// The text a `script.callFunction` inserts, when it is Bombadil's `TypeText`: a function of
+/// `text` that runs [`INSERT_TEXT_CALL`], called with one string.
+fn inserted_text(params: &Value) -> Option<&str> {
+    let declaration = params.get("functionDeclaration")?.as_str()?;
+    if !declaration.starts_with("(text) =>") || !declaration.contains(INSERT_TEXT_CALL) {
+        return None;
+    }
+    let [argument] = params.get("arguments")?.as_array()?.as_slice() else {
+        return None;
+    };
+    if argument.get("type")?.as_str()? != "string" {
+        return None;
+    }
+    argument.get("value")?.as_str()
+}
 
 /// Start the proxy on `listener`, in front of the BiDi WebSocket at `config.upstream`.
 ///
@@ -93,11 +117,17 @@ impl relay::Proxy for Shared {
     }
 
     async fn work(link: &Link, value: Value) -> Result<()> {
-        if let Err(err) = link.perform(&value).await {
+        let method = value.get("method").and_then(Value::as_str).unwrap_or("");
+        let done = if method == "script.callFunction" {
+            link.type_text(&value).await
+        } else {
+            link.perform(&value).await
+        };
+        if let Err(err) = done {
             if err.is::<ContextGone>() {
                 link.shared.log.write(json!({
                     "kind": "bidi", "mode": link.shared.config.mode.as_str(),
-                    "method": "input.performActions", "params": value.get("params"),
+                    "method": method, "params": value.get("params"),
                     "forwarded": err.to_string(),
                 }));
             } else {
@@ -115,6 +145,13 @@ impl Ends for Link {
         let value: Value = serde_json::from_str(text)?;
         match value.get("method").and_then(Value::as_str) {
             Some("input.performActions") if self.shared.config.mode != InputMode::Cdp => {
+                self.input_tx.send(value)?;
+                return Ok(());
+            }
+            Some("script.callFunction")
+                if self.shared.config.mode != InputMode::Cdp
+                    && value.get("params").and_then(inserted_text).is_some() =>
+            {
                 self.input_tx.send(value)?;
                 return Ok(());
             }
@@ -496,13 +533,79 @@ impl Link {
                     inject::inject(&probe, &mut pointer, &steps).await?
                 }
             };
-            event["waited_ms"] = json!((started.elapsed().as_secs_f64() * 1e4).round() / 10.0);
+            event["waited_ms"] = json!(inject::waited_ms(started));
             event["delivered"] = json!(delivered);
             self.shared.log.write(event);
         }
         self.wire
             .down_tx
             .send(json!({ "type": "success", "id": id, "result": {} }).to_string())?;
+        Ok(())
+    }
+
+    /// Type the text of Bombadil's `TypeText` (see [`inserted_text`]) as key presses, the
+    /// characters the keymap has no key for through the original function, and answer the
+    /// client with what the page's last call returned.
+    async fn type_text(&self, value: &Value) -> Result<()> {
+        let id = value.get("id").cloned().unwrap_or(Value::Null);
+        let params = value.get("params").cloned().unwrap_or(Value::Null);
+        let text = inserted_text(&params)
+            .context("script.callFunction that inserts no text")?
+            .to_owned();
+        let context = params
+            .pointer("/target/context")
+            .and_then(Value::as_str)
+            .context("script.callFunction without a context")?
+            .to_owned();
+        let started = Instant::now();
+        let mut pointer = self.pointer()?.lock().await;
+        let pieces = translate_text(&text, pointer.pointer.keymap());
+        let probe = self.probe(&context);
+        let (mut delivered, mut steps, mut inserted, mut result) = (true, 0, String::new(), None);
+        for piece in pieces {
+            match piece {
+                TextPiece::Keys(keys) => {
+                    steps += keys.len();
+                    delivered &= inject::inject(&probe, &mut pointer, &keys).await?;
+                }
+                TextPiece::Insert(rest) => {
+                    let mut call = params.clone();
+                    call["arguments"] = json!([{ "type": "string", "value": rest }]);
+                    result = Some(self.call("script.callFunction", call).await?);
+                    inserted.push_str(&rest);
+                }
+            }
+        }
+        let mut event = json!({
+            "kind": "bidi", "mode": self.shared.config.mode.as_str(),
+            "method": "Input.insertText", "params": { "text": text }, "steps": steps,
+        });
+        if !inserted.is_empty() {
+            // Characters the keymap has no key for went in through the page's function.
+            event["inserted"] = json!(inserted);
+        }
+        event["waited_ms"] = json!(inject::waited_ms(started));
+        event["delivered"] = json!(delivered);
+        self.shared.log.write(event);
+        let result = match result {
+            Some(result) => result,
+            // The function returns nothing; an evaluation of `undefined` gives the same reply,
+            // with the page's realm in it.
+            None => {
+                self.call(
+                    "script.evaluate",
+                    json!({
+                        "expression": "undefined",
+                        "target": { "context": context },
+                        "awaitPromise": false,
+                    }),
+                )
+                .await?
+            }
+        };
+        self.wire
+            .down_tx
+            .send(json!({ "type": "success", "id": id, "result": result }).to_string())?;
         Ok(())
     }
 
@@ -659,6 +762,33 @@ mod tests {
             { "type": "pointerDown", "button": 7 },
         ]}]));
         assert_eq!(plan(&button, (0.0, 0.0)), Err(Unsupported::Button(7)));
+    }
+
+    /// The start of Bombadil's `INSERT_TEXT_FUNCTION` (`lib/bombadil-bidi/src/actions.rs` at
+    /// cfb7a60), which goes on to scroll the field.
+    const BOMBADIL_INSERT: &str = "(text) => {\n    document.execCommand(\"insertText\", false, text);\n    const field = document.activeElement;\n}";
+
+    #[test]
+    fn only_bombadils_text_insertion_is_typed() {
+        let call = |declaration: &str, arguments: Value| {
+            json!({ "functionDeclaration": declaration, "arguments": arguments,
+                    "target": { "context": "c" }, "awaitPromise": false })
+        };
+        let text = json!([{ "type": "string", "value": "hé!" }]);
+        assert_eq!(
+            inserted_text(&call(BOMBADIL_INSERT, text.clone())),
+            Some("hé!")
+        );
+        assert_eq!(
+            inserted_text(&call("() => document.title", json!([]))),
+            None
+        );
+        let other = "(text) => { document.execCommand(\"bold\"); }";
+        assert_eq!(inserted_text(&call(other, text.clone())), None);
+        let two = json!([{ "type": "string", "value": "a" }, { "type": "string", "value": "b" }]);
+        assert_eq!(inserted_text(&call(BOMBADIL_INSERT, two)), None);
+        let number = json!([{ "type": "number", "value": 3 }]);
+        assert_eq!(inserted_text(&call(BOMBADIL_INSERT, number)), None);
     }
 
     #[test]
