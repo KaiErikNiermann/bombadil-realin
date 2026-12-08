@@ -300,7 +300,7 @@
         input.clamped ? `clamped from ${input.clamped}` : "",
         input.swallowed ? "swallowed" : "",
         input.inserted === null ? "" : `inserted ${JSON.stringify(input.inserted)}`,
-        input.fellBack ? "fell back to CDP" : "",
+        input.fellBack ? "fell back" : "",
         input.error ? `error: ${input.error}` : "",
       ]
         .filter(Boolean)

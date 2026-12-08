@@ -175,7 +175,7 @@ pub fn table(summaries: &[RunSummary]) -> String {
         "clicks by detail",
         "dblclick",
         "undelivered",
-        "fell back to CDP",
+        "fell back",
     ]);
     for s in summaries {
         table.add_row([

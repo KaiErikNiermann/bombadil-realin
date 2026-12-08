@@ -282,7 +282,8 @@ fn read_input(path: &Path) -> Result<(Vec<Event>, bool)> {
                 marks = true;
                 action = line.index;
             }
-            Some("cdp") => {
+            // `bidi` lines carry the CDP event each BiDi action amounts to, in the same fields.
+            Some("cdp" | "bidi") => {
                 let event = event_of(events.len(), action, line);
                 events.push(event);
             }
@@ -478,7 +479,7 @@ pub fn row(event: &Event, actions: &[Action]) -> [String; 14] {
         event.clamped.as_ref().map(|c| format!("clamped from {c}")),
         event.swallowed.then(|| "swallowed".to_owned()),
         event.inserted.as_ref().map(|t| format!("inserted {t:?}")),
-        event.fell_back.then(|| "fell back to CDP".to_owned()),
+        event.fell_back.then(|| "fell back".to_owned()),
         event.error.as_ref().map(|e| format!("error: {e}")),
     ];
     let join = |parts: &[Option<String>]| {
