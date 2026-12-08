@@ -7,6 +7,8 @@
  * A page's Markdown is the mdsvex source made readable without the site:
  * its `<script>` goes, a `<Note>` keeps its text without the tags, a live
  * demo (`<SomethingDemo />`) becomes a line pointing at the page it runs on,
+ * a chart (`<SomethingChart />`) goes, since a table beside it gives its
+ * numbers,
  * twoslash setup above `// ---cut---` is cut, and site links (and links to a
  * heading of the same page) become absolute URLs.
  */
@@ -30,6 +32,7 @@ const SITE_LINK = /\]\((\/[^)\s]*)\)/g;
 const SAME_PAGE_LINK = /\]\((#[^)\s]*)\)/g;
 const DEMO_TAG = /^<[A-Z]\w*Demo\b[^>]*\/>$/;
 const NOTE_TAG = /^<\/?Note\b[^>]*>\s*$/;
+const CHART_TAG = /^<[A-Z]\w*Chart\b[^>]*\/>$/;
 const CUT = '// ---cut---\n';
 /** Whether a cut line is left on its own; prose may name it in inline code. */
 const hasCutLine = (text: string): boolean =>
@@ -61,8 +64,9 @@ function tokenText(token: Token, file: string, page: NavPage): string {
   if (token.type === 'code') {
     return codeBlock(token as Tokens.Code) + trailing(token.raw);
   }
-  // A `<Note>` wrapper goes; the paragraphs inside it are tokens of their own.
-  if (NOTE_TAG.test(raw)) return '';
+  // A `<Note>` wrapper goes (the paragraphs inside it are tokens of their
+  // own), and so does a chart, whose numbers a table beside it gives.
+  if (NOTE_TAG.test(raw) || CHART_TAG.test(raw)) return '';
   if (token.type === 'html' && raw.startsWith('<script')) return '';
   if (DEMO_TAG.test(raw)) {
     return `A live demo runs here on the site: ${siteUrl(page.path)}${trailing(token.raw)}`;

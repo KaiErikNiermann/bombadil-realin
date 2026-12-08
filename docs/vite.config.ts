@@ -85,6 +85,8 @@ export default defineConfig({
   ],
   server: {
     port: site.devPort,
-    fs: {allow: [root, ...linked]},
+    // The benchmark charts read the pinned runs and their summary code in
+    // ../bench.
+    fs: {allow: [root, path.join(root, '..', 'bench'), ...linked]},
   },
 });

@@ -35,6 +35,14 @@
   --color-warn-soft: color-mix(in oklch, var(--color-warn) 12%, transparent);
   --color-danger: light-dark(oklch(55% 0.19 25deg), oklch(72% 0.16 25deg));
 
+  /* Chart series. Two hues, blue and orange, checked for colour-blind and
+     normal-vision separation against --color-raised in both modes; a
+     baseline series is the dim ink, solid or striped, so it never competes
+     with them. */
+  --color-series-1: light-dark(#257de0, #338ced);
+  --color-series-2: light-dark(#f47230, #e76624);
+  --color-series-base: var(--color-ink-dim);
+
   /* Long-reading profile: 16px body, ratio ~1.25, six sizes. */
   --text-xs: 0.75rem;
   --text-xs--line-height: 1.4;
@@ -98,6 +106,20 @@
     --hairline: 1px solid var(--color-edge);
     --focus-ring: 2px solid var(--color-accent);
     --code-size: 0.875em;
+
+    /* Bar charts (lib/charts/BarChart.svelte): bar thickness and the gap
+       between a group's bars, the room kept for the longest value label at
+       the end of a bar, the min-max whisker, and the stripes of a hatched
+       series. */
+    --bar-thickness: 0.875rem;
+    --bar-gap: 2px;
+    --radius-bar: 4px;
+    --value-room: 5rem;
+    --value-room-wide: 7rem;
+    --whisker-width: 2px;
+    --whisker-cap: 0.625rem;
+    --whisker-ring: 1px;
+    --hatch-band: 3px;
 
     /* A shadow stays dark; on a dark page it does not read, so there the
        border alone separates a popup (see the dark rule below). */
