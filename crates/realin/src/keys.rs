@@ -192,6 +192,70 @@ pub fn translate_key(params: &KeyEventParams, keymap: &Keymap) -> KeyTranslation
     }
 }
 
+/// The key a WebDriver key action's `value` names, with its keysym: one of WebDriver's code
+/// points for keys that type nothing (as Bombadil's BiDi driver sends them), or the one
+/// character the key types. Characters are named by themselves.
+#[must_use]
+pub fn webdriver_key(value: &str) -> Option<(&str, Keysym)> {
+    let mut chars = value.chars();
+    let c = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    Some(match c {
+        '\u{E003}' => ("Backspace", 0xff08),
+        '\u{E004}' => ("Tab", XK_TAB),
+        '\u{E006}' | '\u{E007}' => ("Enter", XK_RETURN),
+        '\u{E008}' => ("Shift", XK_SHIFT_L),
+        '\u{E009}' => ("Control", 0xffe3),
+        '\u{E00A}' => ("Alt", 0xffe9),
+        '\u{E00B}' => ("Pause", 0xff13),
+        '\u{E00C}' => ("Escape", 0xff1b),
+        '\u{E00D}' => (" ", 0x20),
+        '\u{E00E}' => ("PageUp", 0xff55),
+        '\u{E00F}' => ("PageDown", 0xff56),
+        '\u{E010}' => ("End", 0xff57),
+        '\u{E011}' => ("Home", 0xff50),
+        '\u{E012}' => ("ArrowLeft", 0xff51),
+        '\u{E013}' => ("ArrowUp", 0xff52),
+        '\u{E014}' => ("ArrowRight", 0xff53),
+        '\u{E015}' => ("ArrowDown", 0xff54),
+        '\u{E016}' => ("Insert", 0xff63),
+        '\u{E017}' => ("Delete", 0xffff),
+        '\u{E031}'..='\u{E03C}' => {
+            const F_KEYS: [&str; 12] = [
+                "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+            ];
+            let n = u32::from(c) - 0xE031;
+            (F_KEYS[n as usize], 0xffbe + n)
+        }
+        '\u{E03D}' => ("Meta", 0xffeb),
+        // The rest of WebDriver's private-use range: keys this map has no keysym for.
+        '\u{E000}'..='\u{F8FF}' => return None,
+        _ => (value, char_keysym(c)),
+    })
+}
+
+/// The steps for one WebDriver `keyDown` (`down`) or `keyUp` of `value`. A character the keymap
+/// has only with Shift is typed with Shift around it: pressed before the key goes down and
+/// released after it comes up. `None` when the keymap has no key for it.
+#[must_use]
+pub fn translate_key_action(value: &str, down: bool, keymap: &Keymap) -> Option<Vec<Step>> {
+    let (_, keysym) = webdriver_key(value)?;
+    let place = keymap.place(keysym)?;
+    let shift = if place.shift {
+        Some(keymap.place(XK_SHIFT_L).filter(|s| !s.shift)?.keycode)
+    } else {
+        None
+    };
+    Some(match (down, shift) {
+        (true, None) => vec![Step::KeyPress(place.keycode)],
+        (false, None) => vec![Step::KeyRelease(place.keycode)],
+        (true, Some(shift)) => vec![Step::KeyPress(shift), Step::KeyPress(place.keycode)],
+        (false, Some(shift)) => vec![Step::KeyRelease(place.keycode), Step::KeyRelease(shift)],
+    })
+}
+
 /// One run of text to put in: typed as keys, or inserted over CDP where the keymap has no key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextPiece {
@@ -249,6 +313,7 @@ mod tests {
         put(36, [XK_RETURN, 0]);
         put(23, [XK_TAB, 0xfe20]);
         put(50, [XK_SHIFT_L, 0]);
+        put(22, [0xff08, 0]);
         Keymap::from_mapping(8, per, &keysyms)
     }
 
@@ -339,6 +404,30 @@ mod tests {
                 TextPiece::Keys(vec![Step::KeyPress(10), Step::KeyRelease(10)]),
             ]
         );
+    }
+
+    #[test]
+    fn webdriver_key_values_become_presses_with_shift_where_needed() {
+        let map = us();
+        let backspace = map.place(0xff08).unwrap().keycode;
+        assert_eq!(
+            translate_key_action("\u{E003}", true, &map),
+            Some(vec![Step::KeyPress(backspace)])
+        );
+        let a = map.place(u32::from('a')).unwrap().keycode;
+        let shift = map.place(XK_SHIFT_L).unwrap().keycode;
+        assert_eq!(
+            translate_key_action("A", true, &map),
+            Some(vec![Step::KeyPress(shift), Step::KeyPress(a)])
+        );
+        assert_eq!(
+            translate_key_action("A", false, &map),
+            Some(vec![Step::KeyRelease(a), Step::KeyRelease(shift)])
+        );
+        assert_eq!(webdriver_key("\u{E031}"), Some(("F1", 0xffbe)));
+        assert_eq!(webdriver_key("\u{E05D}"), None);
+        assert_eq!(webdriver_key("ab"), None);
+        assert_eq!(translate_key_action("\u{2603}", true, &map), None);
     }
 
     #[test]
