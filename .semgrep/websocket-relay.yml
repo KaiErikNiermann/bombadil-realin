@@ -1,0 +1,19 @@
+rules:
+  - id: realin-websocket-relay-outside-relay
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      WebSocket bridging is done once, in crates/realin/src/relay.rs: the CDP and BiDi proxies
+      each had their own copy of the server start, the upgrade handler, the upstream connection
+      and the queue pump (2 copies merged, 2026-12-08). Implement relay::Proxy and route clients
+      to relay::route::<YourState>, and start the server with relay::serve. Plain HTTP servers
+      (axum::serve without a WebSocket) are not matched.
+    metadata:
+      rcp-origin: realin proxies (proxy.rs and bidi.rs, merged into relay.rs 2026-12-08)
+    paths:
+      exclude:
+        - "*/src/relay.rs"
+    pattern-either:
+      - pattern: tokio_tungstenite::connect_async_with_config(...)
+      - pattern: tokio_tungstenite::connect_async(...)
+      - pattern: $WS.on_upgrade(...)

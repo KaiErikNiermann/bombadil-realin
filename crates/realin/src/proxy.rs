@@ -11,35 +11,30 @@ use std::fs::File;
 use std::io::Write as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::ws::{Message as DownMessage, WebSocket};
-use axum::extract::{Request, State, WebSocketUpgrade};
+use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
-use axum::serve::ListenerExt as _;
-use futures_util::{SinkExt as _, StreamExt as _};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::JoinHandle;
-use tokio_tungstenite::tungstenite::Message as UpMessage;
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
-use tracing::{info, warn};
+use tracing::warn;
 
 use crate::eis::EisPointer;
 use crate::health::Problems;
 use crate::inject::{self, EventLog, PacedPointer, Probe, Seen, open_append};
 pub use crate::inject::{PROBE_SOURCE, WAIT_TIMEOUT};
 use crate::keys::{KeyEventParams, KeyTranslation, TextPiece, translate_key, translate_text};
+use crate::relay::{self, CALL_TIMEOUT, Ends, Wire};
 use crate::translate::{MouseEventParams, Step, Translation, translate};
 use crate::xinput::{Pointer, XCookie, XTestPointer};
 
@@ -95,23 +90,38 @@ const INPUT_METHODS: [&str; 3] = [
     "Input.dispatchKeyEvent",
     "Input.insertText",
 ];
-const CALL_TIMEOUT: Duration = Duration::from_secs(10);
-/// The proxy's own CDP command ids start here, far above any client's.
-const PRIVATE_ID_BASE: u64 = 2_000_000_000;
 
 /// A running proxy.
 pub struct ProxyHandle {
     pub addr: SocketAddr,
+    url: String,
     log: EventLog,
     shutdown: Option<oneshot::Sender<()>>,
     task: JoinHandle<std::io::Result<()>>,
 }
 
 impl ProxyHandle {
-    /// The URL to give a CDP client, such as `bombadil --remote-debugger`.
+    pub(crate) fn new(
+        addr: SocketAddr,
+        url: String,
+        log: EventLog,
+        shutdown: oneshot::Sender<()>,
+        task: JoinHandle<std::io::Result<()>>,
+    ) -> Self {
+        Self {
+            addr,
+            url,
+            log,
+            shutdown: Some(shutdown),
+            task,
+        }
+    }
+
+    /// The URL to give a client: for CDP, such as `bombadil browser --remote-debugger`, the
+    /// HTTP address; for BiDi, the WebSocket that takes new sessions.
     #[must_use]
     pub fn url(&self) -> String {
-        format!("http://{}", self.addr)
+        self.url.clone()
     }
 
     /// Write a line for one of Bombadil's actions to the event log, on the same clock as the
@@ -150,7 +160,18 @@ impl ProxyHandle {
 /// [`InputMode::X11`] without a display, [`InputMode::Wayland`] without a bus address, or a
 /// display or compositor that cannot be reached.
 pub async fn start(config: ProxyConfig, listener: TcpListener) -> Result<ProxyHandle> {
-    let pointer: Option<Box<dyn Pointer>> = match config.mode {
+    let pointer = connect_pointer(&config).await?;
+    start_with_pointer(config, listener, pointer)
+}
+
+/// The pointer the input mode carries input out with: none for [`InputMode::Cdp`].
+///
+/// # Errors
+///
+/// [`InputMode::X11`] without a display, [`InputMode::Wayland`] without a bus address, or a
+/// display or compositor that cannot be reached.
+pub(crate) async fn connect_pointer(config: &ProxyConfig) -> Result<Option<Box<dyn Pointer>>> {
+    Ok(match config.mode {
         InputMode::Cdp => None,
         InputMode::X11 => {
             let display = config
@@ -169,8 +190,7 @@ pub async fn start(config: ProxyConfig, listener: TcpListener) -> Result<ProxyHa
                 .context("wayland input mode needs the compositor's D-Bus address")?;
             Some(Box::new(EisPointer::connect(bus).await?))
         }
-    };
-    start_with_pointer(config, listener, pointer)
+    })
 }
 
 /// Start the proxy with a given pointer (`None` in [`InputMode::Cdp`]).
@@ -186,7 +206,6 @@ pub fn start_with_pointer(
     if config.mode != InputMode::Cdp && pointer.is_none() {
         bail!("{} input mode needs a pointer", config.mode.as_str());
     }
-    let addr = listener.local_addr()?;
     let log = EventLog::open(config.event_log.as_ref())?;
     let shared = Arc::new(Shared {
         log: log.clone(),
@@ -200,30 +219,10 @@ pub fn start_with_pointer(
     let app = Router::new()
         .route("/json", any(forward_http))
         .route("/json/{*rest}", any(forward_http))
-        .route("/devtools/{*rest}", get(devtools))
+        .route("/devtools/{*rest}", get(relay::route::<Shared>))
         .layer(middleware::from_fn(local_clients_only))
         .with_state(shared);
-    let (tx, rx) = oneshot::channel::<()>();
-    let task = tokio::spawn(async move {
-        // CDP is many small request/response messages; with Nagle's algorithm on, each
-        // action waited on delayed ACKs (~315 ms per Bombadil action in a first version).
-        let listener = listener.tap_io(|tcp| {
-            if let Err(err) = tcp.set_nodelay(true) {
-                warn!(%err, "cannot set TCP_NODELAY");
-            }
-        });
-        axum::serve(listener, app)
-            .with_graceful_shutdown(async {
-                let _ = rx.await;
-            })
-            .await
-    });
-    Ok(ProxyHandle {
-        addr,
-        log,
-        shutdown: Some(tx),
-        task,
-    })
+    relay::serve(listener, app, log, |addr| format!("http://{addr}"))
 }
 
 struct Shared {
@@ -309,7 +308,7 @@ pub fn check_client(host: Option<&str>, has_origin: bool) -> Result<(), String> 
     Ok(())
 }
 
-async fn local_clients_only(request: Request, next: Next) -> Response {
+pub(crate) async fn local_clients_only(request: Request, next: Next) -> Response {
     let host = request
         .headers()
         .get(header::HOST)
@@ -362,134 +361,77 @@ async fn forward_http(
     }
 }
 
-async fn devtools(State(shared): State<Arc<Shared>>, uri: Uri, ws: WebSocketUpgrade) -> Response {
-    let path = uri.path_and_query().map_or("/", |p| p.as_str());
-    let url = format!("ws://{}{path}", shared.config.upstream);
-    ws.max_message_size(usize::MAX)
-        .max_frame_size(usize::MAX)
-        .on_upgrade(move |socket| async move {
-            info!(%url, "bridging");
-            let problems = shared.config.problems.clone();
-            if let Err(err) = bridge(shared, socket, &url).await {
-                warn!(%err, "bridge ended with an error");
-                problems.record(
-                    "proxy",
-                    format!("the connection between Bombadil and Chrome broke: {err:#}"),
-                    false,
-                    None,
-                );
-            }
-        })
-}
-
 /// The id of a CDP response, read without parsing the whole message.
 ///
 /// Chrome writes `id` first in its responses; events have no id.
 #[must_use]
 pub fn response_id(text: &str) -> Option<u64> {
-    let rest = text.strip_prefix(r#"{"id":"#)?;
-    let end = rest.find(|c: char| !c.is_ascii_digit())?;
-    rest[..end].parse().ok()
+    relay::leading_id(text.strip_prefix(r#"{"id":"#)?)
 }
 
-async fn bridge(shared: Arc<Shared>, down: WebSocket, url: &str) -> Result<()> {
-    let config = WebSocketConfig::default()
-        .max_message_size(None)
-        .max_frame_size(None);
-    let (up, _) = tokio_tungstenite::connect_async_with_config(url, Some(config), true)
-        .await
-        .with_context(|| format!("cannot connect to {url}"))?;
-    let (mut up_sink, mut up_stream) = up.split();
-    let (mut down_sink, mut down_stream) = down.split();
-    // Unbounded on purpose: a message waits here only while the local Bombadil or Chrome on
-    // the other side stops reading. A bounded queue would block the browser reader when the
-    // down queue is full, so the replies the input worker waits for would stop arriving.
-    // nosemgrep: rcp-unbounded-channel
-    let (up_tx, mut up_rx) = mpsc::unbounded_channel::<String>();
-    // nosemgrep: rcp-unbounded-channel
-    let (down_tx, mut down_rx) = mpsc::unbounded_channel::<String>();
-    // nosemgrep: rcp-unbounded-channel
-    let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Queued>();
-    let link = Arc::new(Link {
-        shared,
-        up_tx,
-        down_tx,
-        input_tx,
-        known_sessions: StdMutex::new(HashSet::new()),
-        pending: StdMutex::new(HashMap::new()),
-        next_id: AtomicU64::new(PRIVATE_ID_BASE),
-        sessions: Mutex::new(HashMap::new()),
-    });
+impl relay::Proxy for Shared {
+    type Link = Link;
+    type Input = Queued;
+    const BROWSER: &'static str = "Chrome";
 
-    let up_writer = async {
-        while let Some(text) = up_rx.recv().await {
-            up_sink.send(UpMessage::text(text)).await?;
+    fn config(&self) -> &ProxyConfig {
+        &self.config
+    }
+
+    fn link(self: Arc<Self>, wire: Wire, input_tx: mpsc::UnboundedSender<Queued>) -> Link {
+        Link {
+            shared: self,
+            wire,
+            input_tx,
+            known_sessions: StdMutex::new(HashSet::new()),
+            sessions: Mutex::new(HashMap::new()),
         }
-        Ok::<_, anyhow::Error>(())
-    };
-    let down_writer = async {
-        while let Some(text) = down_rx.recv().await {
-            down_sink.send(DownMessage::text(text)).await?;
-        }
-        Ok(())
-    };
-    let up_reader = async {
-        while let Some(msg) = up_stream.next().await {
-            match msg? {
-                UpMessage::Text(text) => link.on_browser_message(text.as_str())?,
-                UpMessage::Close(_) => break,
-                _ => {}
+    }
+
+    async fn work(link: &Link, Queued { value, from_page }: Queued) -> Result<()> {
+        let delivered = match link.handle_input(&value, from_page.is_none()).await {
+            Ok(delivered) => delivered,
+            Err(err) => {
+                warn!(%err, "input event failed; forwarding it to Chrome instead");
+                link.fall_back(&value, &err);
+                link.wire.up_tx.send(value.to_string())?;
+                false
             }
+        };
+        if let Some(request) = from_page {
+            link.settle(&request, delivered).await;
         }
         Ok(())
-    };
-    let down_reader = async {
-        while let Some(msg) = down_stream.next().await {
-            match msg? {
-                DownMessage::Text(text) => {
-                    let value: Value = serde_json::from_str(text.as_str())?;
-                    link.note_session(value.get("sessionId").and_then(Value::as_str))?;
-                    let method = value.get("method").and_then(Value::as_str);
-                    if method.is_some_and(|m| INPUT_METHODS.contains(&m)) {
-                        link.input_tx.send(Queued {
-                            value,
-                            from_page: None,
-                        })?;
-                    } else {
-                        link.up_tx.send(text.as_str().to_owned())?;
-                    }
-                }
-                DownMessage::Close(_) => break,
-                _ => {}
-            }
+    }
+}
+
+impl Ends for Link {
+    fn browser_sent(&self, text: &str) -> Result<()> {
+        if text.contains(r#""method":"Runtime.bindingCalled""#) && self.on_binding(text)? {
+            return Ok(());
+        }
+        if let Some(id) = response_id(text)
+            && self.wire.take_reply(id, text)?
+        {
+            return Ok(());
+        }
+        self.wire.down_tx.send(text.to_owned())?;
+        Ok(())
+    }
+
+    fn client_sent(&self, text: &str) -> Result<()> {
+        let value: Value = serde_json::from_str(text)?;
+        self.note_session(value.get("sessionId").and_then(Value::as_str))?;
+        let method = value.get("method").and_then(Value::as_str);
+        if method.is_some_and(|m| INPUT_METHODS.contains(&m)) {
+            self.input_tx.send(Queued {
+                value,
+                from_page: None,
+            })?;
+        } else {
+            self.wire.up_tx.send(text.to_owned())?;
         }
         Ok(())
-    };
-    let input_worker = async {
-        // One worker keeps input events in the order the client sent them.
-        while let Some(Queued { value, from_page }) = input_rx.recv().await {
-            let delivered = match link.handle_input(&value, from_page.is_none()).await {
-                Ok(delivered) => delivered,
-                Err(err) => {
-                    warn!(%err, "input event failed; forwarding it to Chrome instead");
-                    link.fall_back(&value, &err);
-                    link.up_tx.send(value.to_string())?;
-                    false
-                }
-            };
-            if let Some(request) = from_page {
-                link.settle(&request, delivered).await;
-            }
-        }
-        Ok(())
-    };
-    // Whichever side ends first ends the bridge.
-    tokio::select! {
-        r = up_writer => r,
-        r = down_writer => r,
-        r = up_reader => r,
-        r = down_reader => r,
-        r = input_worker => r,
     }
 }
 
@@ -501,36 +443,14 @@ struct SessionState {
 /// One client connection joined to one browser connection.
 struct Link {
     shared: Arc<Shared>,
-    up_tx: mpsc::UnboundedSender<String>,
-    down_tx: mpsc::UnboundedSender<String>,
+    wire: Wire,
     input_tx: mpsc::UnboundedSender<Queued>,
     /// Sessions the probe and binding were set up in ("" for the connection's own target).
     known_sessions: StdMutex<HashSet<String>>,
-    pending: StdMutex<HashMap<u64, oneshot::Sender<Value>>>,
-    next_id: AtomicU64,
     sessions: Mutex<HashMap<String, SessionState>>,
 }
 
 impl Link {
-    fn on_browser_message(&self, text: &str) -> Result<()> {
-        if text.contains(r#""method":"Runtime.bindingCalled""#) && self.on_binding(text)? {
-            return Ok(());
-        }
-        if let Some(id) = response_id(text).filter(|id| *id >= PRIVATE_ID_BASE) {
-            let waiter = self
-                .pending
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&id);
-            if let Some(tx) = waiter {
-                let _ = tx.send(serde_json::from_str(text)?);
-                return Ok(());
-            }
-        }
-        self.down_tx.send(text.to_owned())?;
-        Ok(())
-    }
-
     /// Take a call of [`BINDING`] from a page; `false` when the event is some other binding's.
     fn on_binding(&self, text: &str) -> Result<bool> {
         let event: Value = serde_json::from_str(text)?;
@@ -613,15 +533,7 @@ impl Link {
     }
 
     fn private_id(&self) -> u64 {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        // The reply comes back to a waiter nobody listens to, so it is dropped rather than
-        // passed to the client.
-        let (tx, _) = oneshot::channel();
-        self.pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id, tx);
-        id
+        self.wire.private_id()
     }
 
     /// Send the proxy's own CDP command without waiting for its reply.
@@ -630,31 +542,17 @@ impl Link {
         if let Some(session) = session {
             msg["sessionId"] = json!(session);
         }
-        self.up_tx.send(msg.to_string())?;
+        self.wire.up_tx.send(msg.to_string())?;
         Ok(())
     }
 
     /// Send the proxy's own CDP command to the browser and wait for its result.
     async fn call(&self, method: &str, params: Value, session: Option<&str>) -> Result<Value> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let mut msg = json!({ "id": id, "method": method, "params": params });
+        let mut msg = json!({ "method": method, "params": params });
         if let Some(session) = session {
             msg["sessionId"] = json!(session);
         }
-        let (tx, rx) = oneshot::channel();
-        self.pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id, tx);
-        self.up_tx.send(msg.to_string())?;
-        let Ok(reply) = tokio::time::timeout(CALL_TIMEOUT, rx).await else {
-            self.pending
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&id);
-            bail!("{method} got no reply within {CALL_TIMEOUT:?}");
-        };
-        let reply = reply?;
+        let reply = self.wire.call(method, msg).await?;
         if let Some(err) = reply.get("error") {
             bail!("{method} failed: {err}");
         }
@@ -781,7 +679,7 @@ impl Link {
             if let Some(session) = session {
                 answer["sessionId"] = json!(session);
             }
-            self.down_tx.send(answer.to_string())?;
+            self.wire.down_tx.send(answer.to_string())?;
         }
         Ok(delivered)
     }
@@ -836,33 +734,24 @@ impl Link {
         }
     }
 
-    /// Record an input event that could not be carried out on the input route, before it goes to
-    /// Chrome over CDP: a line in `input.jsonl` and a fatal problem, since from here on the run
-    /// is not testing with real input.
+    /// Record input the input route could not carry out (see [`relay::fall_back`]).
     fn fall_back(&self, value: &Value, err: &anyhow::Error) {
-        let mode = self.shared.config.mode.as_str();
-        self.shared.log.write(json!({
-            "kind": "cdp",
-            "mode": mode,
-            "method": value.get("method"),
-            "params": value.get("params"),
-            "error": format!("{err:#}"),
-            "fell_back": true,
-        }));
-        self.shared.config.problems.record(
-            "input",
-            format!(
-                "{mode} input could not be carried out, so events went to Chrome over CDP instead; see `error` in input.jsonl"
-            ),
-            true,
-            None,
+        let config = &self.shared.config;
+        relay::fall_back(
+            &self.shared.log,
+            &config.problems,
+            "cdp",
+            config.mode,
+            "Chrome over CDP",
+            value,
+            err,
         );
     }
 
     /// Log `event` and send `value` on to Chrome as it is.
     fn forward(&self, value: &Value, event: Value) -> Result<()> {
         self.shared.log.write(event);
-        self.up_tx.send(value.to_string())?;
+        self.wire.up_tx.send(value.to_string())?;
         Ok(())
     }
 
@@ -1004,17 +893,13 @@ mod tests {
             http: reqwest::Client::new(),
             config,
         });
-        let (up_tx, _up_rx) = mpsc::unbounded_channel();
-        let (down_tx, _down_rx) = mpsc::unbounded_channel();
+        let (wire, _queues) = Wire::new();
         let (input_tx, _input_rx) = mpsc::unbounded_channel();
         let link = Link {
             shared,
-            up_tx,
-            down_tx,
+            wire,
             input_tx,
             known_sessions: StdMutex::default(),
-            pending: StdMutex::default(),
-            next_id: AtomicU64::new(PRIVATE_ID_BASE),
             sessions: Mutex::default(),
         };
         let event = json!({"id": 7, "method": "Input.dispatchMouseEvent", "params": {"type": "mousePressed"}});
