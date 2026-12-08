@@ -1,1 +1,1 @@
-doc-valid-idents = ["XTest", "DevTools", "KWin", ".."]
+doc-valid-idents = ["XTest", "DevTools", "KWin", "WebDriver", "BiDi", ".."]

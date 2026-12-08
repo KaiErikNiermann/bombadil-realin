@@ -14,6 +14,7 @@ pub mod eis;
 pub mod events;
 pub mod harness;
 pub mod health;
+pub mod inject;
 pub mod keys;
 pub mod options;
 pub mod proxy;

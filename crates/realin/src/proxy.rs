@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufWriter, Write as _};
+use std::io::Write as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -37,8 +37,10 @@ use tracing::{info, warn};
 
 use crate::eis::EisPointer;
 use crate::health::Problems;
+use crate::inject::{self, EventLog, PacedPointer, Probe, Seen, open_append};
+pub use crate::inject::{PROBE_SOURCE, WAIT_TIMEOUT};
 use crate::keys::{KeyEventParams, KeyTranslation, TextPiece, translate_key, translate_text};
-use crate::translate::{DomEvent, MouseEventParams, ScreenPoint, Step, Translation, translate};
+use crate::translate::{MouseEventParams, Step, Translation, translate};
 use crate::xinput::{Pointer, XCookie, XTestPointer};
 
 /// How mouse and key events reach the browser.
@@ -84,12 +86,6 @@ pub struct ProxyConfig {
     pub problems: Problems,
 }
 
-/// Installed in every document of every page session the proxy injects into. It counts
-/// trusted mouse and key events by type, so the proxy can tell when an injected event has
-/// reached the page, and keeps the last mouse event's client coordinates for calibration.
-/// `doc` changes on navigation.
-pub const PROBE_SOURCE: &str = include_str!("probe.js");
-
 /// The CDP binding the probe talks to the proxy through: page input requests and sink posts.
 pub const BINDING: &str = "__realinBinding";
 
@@ -99,41 +95,7 @@ const INPUT_METHODS: [&str; 3] = [
     "Input.dispatchKeyEvent",
     "Input.insertText",
 ];
-/// How long the proxy waits for the page to see an injected event.
-pub const WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
-const POLL_INTERVAL: Duration = Duration::from_millis(5);
-const CALIBRATION_POINT: ScreenPoint = (37, 41);
-/// Least time between two presses. The X server stamps events in whole milliseconds, and
-/// Chrome gives a press with the same timestamp as the one before that press's click count,
-/// wherever it lands (Chromium `ui/events/event.cc`, `MouseEvent::GetRepeatCount`), so two
-/// presses in one millisecond make no double click. 2 ms keeps them apart on a 1 ms clock.
-const MIN_PRESS_GAP: Duration = Duration::from_millis(2);
-
-/// Keeps presses at least [`MIN_PRESS_GAP`] apart.
-#[derive(Debug, Default)]
-struct PressPacer {
-    last: Option<Instant>,
-}
-
-impl PressPacer {
-    /// How long to wait at `now` before the next press.
-    fn wait_before(&self, now: Instant) -> Duration {
-        self.last.map_or(Duration::ZERO, |last| {
-            MIN_PRESS_GAP.saturating_sub(now - last)
-        })
-    }
-
-    fn pressed(&mut self, at: Instant) {
-        self.last = Some(at);
-    }
-}
-
-/// The pointer and the time of its last press.
-struct PacedPointer {
-    pointer: Box<dyn Pointer>,
-    pacer: PressPacer,
-}
 /// The proxy's own CDP command ids start here, far above any client's.
 const PRIVATE_ID_BASE: u64 = 2_000_000_000;
 
@@ -157,8 +119,7 @@ impl ProxyHandle {
     ///
     /// `index` counts actions from 0 and `line` is the action's line in Bombadil's output.
     pub fn note_action(&self, index: usize, line: &str) {
-        self.log
-            .write(json!({ "kind": "action", "index": index, "line": line }));
+        self.log.note_action(index, line);
     }
 
     /// Whether the proxy has stopped on its own (it runs until [`Self::shutdown`]).
@@ -230,12 +191,7 @@ pub fn start_with_pointer(
     let shared = Arc::new(Shared {
         log: log.clone(),
         page_events: PageEvents::open(config.page_events.as_ref())?,
-        pointer: pointer.map(|pointer| {
-            Mutex::new(PacedPointer {
-                pointer,
-                pacer: PressPacer::default(),
-            })
-        }),
+        pointer: pointer.map(|pointer| Mutex::new(PacedPointer::new(pointer))),
         // Chrome's /json endpoints answer at once; a Chrome that accepts and never answers
         // must not hold Bombadil's request forever.
         http: reqwest::Client::builder().timeout(CALL_TIMEOUT).build()?,
@@ -276,48 +232,6 @@ struct Shared {
     pointer: Option<Mutex<PacedPointer>>,
     log: EventLog,
     http: reqwest::Client,
-}
-
-/// Appends one JSON object per line, with seconds since the proxy started as `t`; clones write
-/// to the same file on the same clock.
-#[derive(Clone)]
-struct EventLog {
-    t0: Instant,
-    file: Option<Arc<StdMutex<BufWriter<File>>>>,
-}
-
-impl EventLog {
-    fn open(path: Option<&PathBuf>) -> Result<Self> {
-        let file = open_append(path, "event log")?;
-        Ok(Self {
-            t0: Instant::now(),
-            file: file.map(|f| Arc::new(StdMutex::new(BufWriter::new(f)))),
-        })
-    }
-
-    fn write(&self, mut event: Value) {
-        let Some(file) = &self.file else { return };
-        if let Some(obj) = event.as_object_mut() {
-            let t = (self.t0.elapsed().as_secs_f64() * 1e4).round() / 1e4;
-            obj.insert("t".into(), json!(t));
-        }
-        let mut file = file.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Err(err) = writeln!(file, "{event}").and_then(|()| file.flush()) {
-            warn!(%err, "cannot write the event log");
-        }
-    }
-}
-
-/// Open `path` for appending, if there is one; `what` names it in the error.
-fn open_append(path: Option<&PathBuf>, what: &str) -> Result<Option<File>> {
-    path.map(|p| {
-        File::options()
-            .create(true)
-            .append(true)
-            .open(p)
-            .with_context(|| format!("cannot open {what} {}", p.display()))
-    })
-    .transpose()
 }
 
 /// What pages post to the event sink, one line per post, as the page server's sink writes it.
@@ -579,38 +493,6 @@ async fn bridge(shared: Arc<Shared>, down: WebSocket, url: &str) -> Result<()> {
     }
 }
 
-/// The page-side counters read back from `window.__realinSeen`.
-#[derive(Debug, Clone, Deserialize)]
-struct Seen {
-    doc: String,
-    mousemove: u64,
-    mousedown: u64,
-    mouseup: u64,
-    #[serde(default)]
-    keydown: u64,
-    #[serde(default)]
-    keyup: u64,
-    x: f64,
-    y: f64,
-}
-
-impl Seen {
-    fn count(&self, event: DomEvent) -> u64 {
-        match event {
-            DomEvent::MouseMove => self.mousemove,
-            DomEvent::MouseDown => self.mousedown,
-            DomEvent::MouseUp => self.mouseup,
-            DomEvent::KeyDown => self.keydown,
-            DomEvent::KeyUp => self.keyup,
-        }
-    }
-}
-
-struct Waited {
-    seen: Option<Seen>,
-    delivered: bool,
-}
-
 #[derive(Default)]
 struct SessionState {
     offset: Option<(f64, f64)>,
@@ -786,53 +668,6 @@ impl Link {
             .ok_or_else(|| anyhow!("pointer injection was asked for in cdp input mode"))
     }
 
-    async fn seen(&self, session: Option<&str>) -> Result<Option<Seen>> {
-        let result = self
-            .call(
-                "Runtime.evaluate",
-                json!({ "expression": "window.__realinSeen ?? null", "returnByValue": true }),
-                session,
-            )
-            .await?;
-        Ok(result
-            .pointer("/result/value")
-            .filter(|v| v.is_object())
-            .map(|v| serde_json::from_value(v.clone()))
-            .transpose()?)
-    }
-
-    /// Poll the page until it has counted one more `event` than `before`.
-    async fn wait(
-        &self,
-        session: Option<&str>,
-        before: Option<Seen>,
-        event: DomEvent,
-    ) -> Result<Waited> {
-        let deadline = Instant::now() + WAIT_TIMEOUT;
-        loop {
-            let now = self.seen(session).await?;
-            let done = match (&before, &now) {
-                // Navigated, or no probe to ask: nothing left to wait for.
-                (None, _) | (_, None) => true,
-                (Some(b), Some(n)) => n.doc != b.doc || n.count(event) > b.count(event),
-            };
-            if done {
-                return Ok(Waited {
-                    seen: now,
-                    delivered: true,
-                });
-            }
-            if Instant::now() > deadline {
-                warn!(?event, "timed out waiting for the page to see the event");
-                return Ok(Waited {
-                    seen: now,
-                    delivered: false,
-                });
-            }
-            tokio::time::sleep(POLL_INTERVAL).await;
-        }
-    }
-
     /// Calibrate a page session's viewport offset, once.
     async fn ensure_session(&self, session: Option<&str>) -> Result<(f64, f64)> {
         let mut sessions = self.sessions.lock().await;
@@ -850,31 +685,14 @@ impl Link {
     /// Find the screen offset of the page's viewport from one injected pointer move.
     async fn calibrate(&self, session: Option<&str>) -> Result<(f64, f64)> {
         let mut pointer = self.pointer()?.lock().await;
-        let (cx, cy) = CALIBRATION_POINT;
-        let target = if pointer.pointer.position() == Some(CALIBRATION_POINT) {
-            (cx + 1, cy)
-        } else {
-            CALIBRATION_POINT
-        };
-        let before = self.seen(session).await?;
-        pointer.pointer.apply(Step::Move(target))?;
-        let after = self
-            .wait(session, before.clone(), DomEvent::MouseMove)
-            .await?;
-        let offset = match (before, after.seen) {
-            (Some(b), Some(a)) if a.doc == b.doc && a.mousemove > b.mousemove => {
-                self.shared.log.write(json!({
-                    "kind": "calibration", "screen": [target.0, target.1], "client": [a.x, a.y],
-                }));
-                (f64::from(target.0) - a.x, f64::from(target.1) - a.y)
-            }
-            _ => {
-                warn!("calibration saw no mousemove; assuming the viewport is at screen (0, 0)");
-                (0.0, 0.0)
-            }
-        };
-        info!(?offset, "calibrated viewport offset");
-        Ok(offset)
+        inject::calibrate(&self.probe(session), &mut pointer, &self.shared.log).await
+    }
+
+    fn probe<'a>(&'a self, session: Option<&'a str>) -> CdpProbe<'a> {
+        CdpProbe {
+            link: self,
+            session,
+        }
     }
 
     /// Carry out one input event and log it. A client's event is answered to the client
@@ -1048,33 +866,37 @@ impl Link {
         Ok(())
     }
 
-    /// Carry out `steps` one at a time, each once the page has seen the one before. Returns
-    /// whether the page saw them all.
     async fn inject(
         &self,
         pointer: &mut PacedPointer,
         session: Option<&str>,
         steps: &[Step],
     ) -> Result<bool> {
-        let mut delivered = true;
-        let mut before = self.seen(session).await?;
-        for step in steps {
-            let press = matches!(step, Step::Press(_));
-            if press {
-                let wait = pointer.pacer.wait_before(Instant::now());
-                if !wait.is_zero() {
-                    tokio::time::sleep(wait).await;
-                }
-            }
-            pointer.pointer.apply(*step)?;
-            if press {
-                pointer.pacer.pressed(Instant::now());
-            }
-            let waited = self.wait(session, before, step.dom_event()).await?;
-            delivered &= waited.delivered;
-            before = waited.seen;
-        }
-        Ok(delivered)
+        inject::inject(&self.probe(session), pointer, steps).await
+    }
+}
+
+/// The probe in one CDP session (`None`: the connection's own target).
+struct CdpProbe<'a> {
+    link: &'a Link,
+    session: Option<&'a str>,
+}
+
+impl Probe for CdpProbe<'_> {
+    async fn seen(&self) -> Result<Option<Seen>> {
+        let result = self
+            .link
+            .call(
+                "Runtime.evaluate",
+                json!({ "expression": "window.__realinSeen ?? null", "returnByValue": true }),
+                self.session,
+            )
+            .await?;
+        Ok(result
+            .pointer("/result/value")
+            .filter(|v| v.is_object())
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()?)
     }
 }
 
@@ -1157,24 +979,6 @@ mod tests {
     fn the_call_timeout_holds_while_the_wall_clock_jumps() {
         crate::stepped_clock::run_test(
             "proxy::tests::a_silent_upstream_gives_bad_gateway_after_the_call_timeout",
-        );
-    }
-
-    #[test]
-    fn presses_wait_until_the_gap_since_the_last_one_has_passed() {
-        let mut pacer = PressPacer::default();
-        let t0 = Instant::now();
-        assert_eq!(pacer.wait_before(t0), Duration::ZERO);
-        pacer.pressed(t0);
-        assert_eq!(pacer.wait_before(t0), MIN_PRESS_GAP);
-        assert_eq!(
-            pacer.wait_before(t0 + Duration::from_micros(500)),
-            Duration::from_micros(1500)
-        );
-        assert_eq!(pacer.wait_before(t0 + MIN_PRESS_GAP), Duration::ZERO);
-        assert_eq!(
-            pacer.wait_before(t0 + Duration::from_secs(1)),
-            Duration::ZERO
         );
     }
 
