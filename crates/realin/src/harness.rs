@@ -27,6 +27,7 @@ use tokio::process::{Child, Command};
 use tower_http::services::ServeDir;
 use tracing::{info, warn};
 
+use crate::bidi;
 use crate::health::{Problem, Problems, describe_exit, signal_name, with_log};
 use crate::options::TimeLimit;
 use crate::proxy::{self, InputMode, ProxyConfig};
@@ -51,9 +52,31 @@ pub struct RunOptions {
     pub height: u16,
     pub exit_on_violation: bool,
     pub bombadil: PathBuf,
-    pub chrome: PathBuf,
-    /// Passed to `bombadil browser test-external` before the URL and spec.
+    pub browser: Browser,
+    /// Passed to `bombadil browser test-external` (`bombadil bidi test-external` for Firefox)
+    /// before the URL and spec.
     pub bombadil_args: Vec<String>,
+}
+
+/// The browser a run drives, with its binary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Browser {
+    /// Chrome or Chromium, over CDP through [`proxy`].
+    Chrome(PathBuf),
+    /// Firefox, over WebDriver BiDi through [`bidi`]; needs a Bombadil with `bidi test-external`
+    /// (not in a release yet).
+    Firefox(PathBuf),
+}
+
+impl Browser {
+    /// The browser's name in `run.json` and messages.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Chrome(_) => "chrome",
+            Self::Firefox(_) => "firefox",
+        }
+    }
 }
 
 /// What a run left behind, also written to `run.json` in the run folder.
@@ -61,6 +84,8 @@ pub struct RunOptions {
 #[serde(rename_all = "camelCase")]
 pub struct RunOutcome {
     pub run_dir: PathBuf,
+    /// `chrome` or `firefox`.
+    pub browser: &'static str,
     pub input: InputMode,
     pub url: String,
     pub spec: PathBuf,
@@ -107,6 +132,19 @@ pub fn find_chrome() -> Result<PathBuf> {
     .into_iter()
     .find_map(|name| which::which(name).ok())
     .context("no Chrome or Chromium found on PATH; set REALIN_CHROME or pass --chrome")
+}
+
+/// Find a Firefox binary: `REALIN_FIREFOX`, then `firefox` on `PATH`.
+///
+/// # Errors
+///
+/// None is installed.
+pub fn find_firefox() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("REALIN_FIREFOX") {
+        return Ok(path.into());
+    }
+    which::which("firefox")
+        .context("no Firefox found on PATH; set REALIN_FIREFOX or pass --firefox")
 }
 
 /// Find Bombadil's native binary: `REALIN_BOMBADIL`, then the npm package in the current
@@ -221,7 +259,7 @@ pub async fn run(opts: &RunOptions) -> Result<RunOutcome> {
         run_dir: &opts.run_dir,
         width: opts.width,
         height: opts.height,
-        chrome: &opts.chrome,
+        browser: &opts.browser,
         serve: opts.serve.as_deref(),
         start_url: None,
         server: DisplayServer::for_input(opts.input),
@@ -229,9 +267,8 @@ pub async fn run(opts: &RunOptions) -> Result<RunOutcome> {
     .await?;
     let result = async {
         let url = resolve_url(&opts.url, desktop.pages_addr())?;
-        let proxy = proxy::start(
-            ProxyConfig {
-                upstream: SocketAddr::from((Ipv4Addr::LOCALHOST, desktop.chrome_port)),
+        let config = ProxyConfig {
+                upstream: SocketAddr::from((Ipv4Addr::LOCALHOST, desktop.browser_port)),
                 mode: opts.input,
                 display: desktop.display().map(str::to_owned),
                 event_log: Some(opts.run_dir.join("input.jsonl")),
@@ -239,10 +276,12 @@ pub async fn run(opts: &RunOptions) -> Result<RunOutcome> {
                 eis_bus: desktop.eis_bus().map(str::to_owned),
                 page_events: Some(opts.run_dir.join("page-events.jsonl")),
                 problems: problems.clone(),
-            },
-            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?,
-        )
-        .await?;
+            };
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let proxy = match opts.browser {
+            Browser::Chrome(_) => proxy::start(config, listener).await?,
+            Browser::Firefox(_) => bidi::start(config, listener).await?,
+        };
         info!(screen = %desktop.describe(), input = opts.input.as_str(), run_dir = %opts.run_dir.display(), "starting bombadil");
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
         let mut stop_tx = Some(stop_tx);
@@ -264,7 +303,7 @@ pub async fn run(opts: &RunOptions) -> Result<RunOutcome> {
                         problems.record(source, message, true, log.as_deref());
                     }
                     if proxy.finished() {
-                        problems.record("proxy", "the CDP proxy stopped during the run", true, None);
+                        problems.record("proxy", "the proxy stopped during the run", true, None);
                     }
                     if problems.any_fatal() && let Some(tx) = stop_tx.take() {
                         warn!("stopping Bombadil: the run can no longer be trusted");
@@ -287,6 +326,7 @@ pub async fn run(opts: &RunOptions) -> Result<RunOutcome> {
     let problems = problems.snapshot();
     let outcome = RunOutcome {
         run_dir: opts.run_dir.clone(),
+        browser: opts.browser.name(),
         input: opts.input,
         url,
         spec: opts.spec.clone(),
@@ -482,7 +522,7 @@ pub(crate) struct DesktopOptions<'a> {
     pub run_dir: &'a Path,
     pub width: u16,
     pub height: u16,
-    pub chrome: &'a Path,
+    pub browser: &'a Browser,
     /// A folder to serve, with the event sink, into `page-events.jsonl` in the run folder.
     pub serve: Option<&'a Path>,
     /// The page Chrome opens, a path under `serve` or an absolute URL (default: a blank page).
@@ -534,10 +574,11 @@ impl Screen {
 
 /// A private display, an optional page server and headed Chrome on that display.
 pub(crate) struct Desktop {
-    pub chrome_port: u16,
+    /// The browser's remote debugging port: CDP for Chrome, BiDi for Firefox.
+    pub browser_port: u16,
     screen: Screen,
     pages: Option<Pages>,
-    chrome: Chrome,
+    browser: BrowserProcess,
 }
 
 impl Desktop {
@@ -554,7 +595,14 @@ impl Desktop {
                     None => "about:blank".to_owned(),
                 };
                 let port = free_port()?;
-                let chrome = Chrome::start(opts, &screen, port, &url).await?;
+                let chrome = match opts.browser {
+                    Browser::Chrome(path) => {
+                        BrowserProcess::start_chrome(opts, path, &screen, port, &url).await?
+                    }
+                    Browser::Firefox(path) => {
+                        BrowserProcess::start_firefox(opts, path, &screen, port, &url).await?
+                    }
+                };
                 Ok::<_, anyhow::Error>((chrome, port))
             }
             .await;
@@ -570,11 +618,11 @@ impl Desktop {
         }
         .await;
         match rest {
-            Ok((pages, chrome, chrome_port)) => Ok(Self {
-                chrome_port,
+            Ok((pages, browser, browser_port)) => Ok(Self {
+                browser_port,
                 screen,
                 pages,
-                chrome,
+                browser,
             }),
             Err(err) => {
                 screen.stop().await;
@@ -623,7 +671,7 @@ impl Desktop {
     /// The programs that have exited, each as its source, a message and its log. Every one of
     /// them should run until the desktop is stopped.
     pub fn exited(&mut self) -> Vec<(&'static str, String, Option<PathBuf>)> {
-        let mut groups: Vec<&mut Group> = vec![&mut self.chrome.group];
+        let mut groups: Vec<&mut Group> = vec![&mut self.browser.group];
         match &mut self.screen {
             Screen::X11 { xvfb, .. } => groups.push(&mut xvfb.group),
             Screen::Wayland(kwin) => groups.extend([&mut kwin.kwin, &mut kwin.dbus]),
@@ -650,7 +698,7 @@ impl Desktop {
     }
 
     pub async fn stop(mut self) {
-        self.chrome.stop().await;
+        self.browser.stop().await;
         if let Some(pages) = self.pages.take() {
             pages.task.abort();
         }
@@ -778,11 +826,13 @@ impl NestedKwin {
 
 /// Start `command` (the program `what`) in its own process group, with stdout piped and its
 /// error output into `log`.
-fn spawn_logged(command: &mut Command, what: &str, log: &Path) -> Result<Child> {
+/// Start `command` in its own process group, with its error output in a new file at `log` and
+/// its standard output to `stdout`.
+fn spawn_logged(command: &mut Command, what: &str, log: &Path, stdout: Stdio) -> Result<Child> {
     let log_file =
         std::fs::File::create(log).with_context(|| format!("cannot create {}", log.display()))?;
     command
-        .stdout(Stdio::piped())
+        .stdout(stdout)
         .stderr(Stdio::from(log_file))
         .process_group(0)
         .kill_on_drop(true)
@@ -800,6 +850,7 @@ fn spawn_dbus_daemon(log: &Path) -> Result<Group> {
         ]),
         "dbus-daemon",
         log,
+        Stdio::piped(),
     )?;
     Ok(Group::new(
         child,
@@ -854,6 +905,7 @@ impl Xvfb {
                 .arg(authority),
             "Xvfb",
             log,
+            Stdio::piped(),
         )?;
         let mut group = Group::new(child, "Xvfb", "xvfb", Some(log.to_path_buf()));
         match read_first_line(&mut group, "its display").await {
@@ -873,21 +925,130 @@ impl Xvfb {
     }
 }
 
-struct Chrome {
+/// Preferences for Firefox's profile: Bombadil's own for the Firefox it starts
+/// (`lib/bombadil-bidi/src/launch.rs` on its `bidi` branch), no first-run pages, and no desktop
+/// portals, which the nested KWin's session bus cannot start.
+const FIREFOX_PREFERENCES: &str = r#"user_pref("general.smoothScroll", false);
+user_pref("layout.frame_rate", 1000);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("datareporting.policy.dataSubmissionEnabled", false);
+user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);
+user_pref("app.update.auto", false);
+user_pref("browser.sessionstore.resume_from_crash", false);
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("widget.use-xdg-desktop-portal.settings", 0);
+user_pref("widget.use-xdg-desktop-portal.file-picker", 0);
+user_pref("widget.use-xdg-desktop-portal.mime-handler", 0);
+user_pref("widget.use-xdg-desktop-portal.location", 0);
+user_pref("widget.use-xdg-desktop-portal.open-uri", 0);
+"#;
+
+/// The line Firefox writes to standard error once its BiDi WebSocket is open.
+const FIREFOX_READY: &str = "WebDriver BiDi listening on ";
+
+/// The browser, Chrome or Firefox, as a process group.
+struct BrowserProcess {
     group: Group,
 }
 
-impl Chrome {
-    async fn start(
+impl BrowserProcess {
+    /// Start `command`, the browser `name` (`source` in `run.json`), with its error output in
+    /// `log`.
+    fn spawn(
+        command: &mut Command,
+        log: &Path,
+        name: &'static str,
+        source: &'static str,
+    ) -> Result<Self> {
+        let child = spawn_logged(command, name, log, Stdio::null())?;
+        Ok(Self {
+            group: Group::new(child, name, source, Some(log.to_owned())),
+        })
+    }
+
+    /// Start Firefox on `screen` with its BiDi WebSocket on `port`, in a profile of its own in
+    /// the run folder.
+    async fn start_firefox(
         opts: &DesktopOptions<'_>,
+        firefox: &Path,
+        screen: &Screen,
+        port: u16,
+        url: &str,
+    ) -> Result<Self> {
+        let profile = opts.run_dir.join("profile");
+        std::fs::create_dir_all(&profile)?;
+        std::fs::write(profile.join("user.js"), FIREFOX_PREFERENCES)?;
+        let log_path = opts.run_dir.join("firefox.log");
+        let mut command = Command::new(firefox);
+        // Nothing of the desktop session: its display, its compositor or its session bus.
+        command
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("WAYLAND_SOCKET")
+            .env_remove("DISPLAY")
+            .env_remove("XDG_SESSION_TYPE")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS");
+        match screen {
+            Screen::X11 { xvfb, .. } => {
+                command
+                    .env("MOZ_ENABLE_WAYLAND", "0")
+                    .env("DISPLAY", &xvfb.display)
+                    .env("XAUTHORITY", opts.run_dir.join("xauthority"));
+            }
+            Screen::Wayland(kwin) => {
+                // The nested session bus has no working desktop portal, and Firefox waited on
+                // it without ever answering `browsingContext.create`.
+                command
+                    .env("GTK_USE_PORTAL", "0")
+                    .env("MOZ_ENABLE_WAYLAND", "1")
+                    .env("WAYLAND_DISPLAY", &kwin.socket)
+                    .env("DBUS_SESSION_BUS_ADDRESS", &kwin.bus_address);
+            }
+        }
+        command
+            .arg("--no-remote")
+            .arg("--profile")
+            .arg(&profile)
+            .arg(format!("--remote-debugging-port={port}"))
+            .arg("--kiosk")
+            .args([
+                "--width",
+                &opts.width.to_string(),
+                "--height",
+                &opts.height.to_string(),
+            ])
+            .arg(url);
+        let mut firefox = Self::spawn(&mut command, &log_path, "Firefox", "firefox")?;
+        let started = Instant::now();
+        let group = &mut firefox.group;
+        let waited = wait_log_line(&log_path, FIREFOX_READY, CHROME_START_LIMIT, || match group
+            .exited()
+        {
+            Some(status) => bail!(group.failure("exited before opening its BiDi port", status)),
+            None => Ok(()),
+        })
+        .await;
+        if let Err(err) = waited {
+            firefox.stop().await;
+            return Err(err);
+        }
+        info!(
+            ms = started.elapsed().as_millis(),
+            "Firefox opened its BiDi port"
+        );
+        Ok(firefox)
+    }
+
+    async fn start_chrome(
+        opts: &DesktopOptions<'_>,
+        chrome: &Path,
         screen: &Screen,
         port: u16,
         url: &str,
     ) -> Result<Self> {
         let profile = opts.run_dir.join("profile");
         let log_path = opts.run_dir.join("chrome.log");
-        let log = std::fs::File::create(&log_path)?;
-        let mut command = Command::new(opts.chrome);
+        let mut command = Command::new(chrome);
         command
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("WAYLAND_SOCKET")
@@ -907,7 +1068,7 @@ impl Chrome {
                     .env("DBUS_SESSION_BUS_ADDRESS", &kwin.bus_address);
             }
         }
-        let child = command
+        command
             .arg(format!("--remote-debugging-port={port}"))
             .arg(format!("--user-data-dir={}", profile.display()))
             .args([
@@ -923,16 +1084,8 @@ impl Chrome {
                 "--window-position=0,0",
             ])
             .arg(format!("--window-size={},{}", opts.width, opts.height))
-            .arg(url)
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(log))
-            .process_group(0)
-            .kill_on_drop(true)
-            .spawn()
-            .with_context(|| format!("cannot start {} ({DOCTOR_HINT})", opts.chrome.display()))?;
-        let mut chrome = Self {
-            group: Group::new(child, "Chrome", "chrome", Some(log_path)),
-        };
+            .arg(url);
+        let mut chrome = Self::spawn(&mut command, &log_path, "Chrome", "chrome")?;
         let started = Instant::now();
         let group = &mut chrome.group;
         let waited = wait_http(
@@ -959,6 +1112,32 @@ impl Chrome {
 
     async fn stop(&mut self) {
         self.group.stop().await;
+    }
+}
+
+/// Wait until the file at `path` has a line starting with `prefix`, checking `alive` before
+/// each look so that a program that has exited fails the wait at once.
+async fn wait_log_line(
+    path: &Path,
+    prefix: &str,
+    within: Duration,
+    mut alive: impl FnMut() -> Result<()>,
+) -> Result<()> {
+    let deadline = Instant::now() + within;
+    loop {
+        alive()?;
+        let text = tokio::fs::read_to_string(path).await.unwrap_or_default();
+        if text.lines().any(|line| line.starts_with(prefix)) {
+            return Ok(());
+        }
+        if Instant::now() > deadline {
+            bail!(
+                "{} has no line starting {prefix:?} after {} s",
+                path.display(),
+                within.as_secs()
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -1047,23 +1226,21 @@ async fn run_bombadil(
     mut on_line: impl FnMut(&str),
 ) -> Result<BombadilEnd> {
     let mut cmd = Command::new(&opts.bombadil);
-    cmd.args([
-        "browser",
-        "test-external",
-        "--remote-debugger",
-        proxy_url,
-        "--create-target",
-    ])
-    .args([
-        "--width",
-        &opts.width.to_string(),
-        "--height",
-        &opts.height.to_string(),
-    ])
-    .args(["--time-limit", &opts.time_limit.to_string()])
-    .arg("--output-path")
-    .arg(opts.run_dir.join("trace.bin"))
-    .arg("--output-path-overwrite");
+    match opts.browser {
+        Browser::Chrome(_) => cmd.args(["browser", "test-external", "--remote-debugger"]),
+        Browser::Firefox(_) => cmd.args(["bidi", "test-external", "--remote"]),
+    };
+    cmd.args([proxy_url, "--create-target"])
+        .args([
+            "--width",
+            &opts.width.to_string(),
+            "--height",
+            &opts.height.to_string(),
+        ])
+        .args(["--time-limit", &opts.time_limit.to_string()])
+        .arg("--output-path")
+        .arg(opts.run_dir.join("trace.bin"))
+        .arg("--output-path-overwrite");
     if opts.exit_on_violation {
         cmd.arg("--exit-on-violation");
     }

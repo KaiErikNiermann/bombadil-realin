@@ -13,7 +13,7 @@ The package installs `realin`. `realin --help` and `realin <command> --help` pri
 realin run [OPTIONS] <URL> <SPEC> [-- <BOMBADIL_ARGS>...]
 ```
 
-Runs a Bombadil test on headed Chrome on a private display, through the proxy.
+Runs a Bombadil test on headed Chrome, or Firefox with `--browser firefox`, on a private display, through the proxy.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -28,8 +28,16 @@ Runs a Bombadil test on headed Chrome on a private display, through the proxy.
 | `--exit-on-violation` | off | Stop at the first violation |
 | `--bombadil PATH` | found | Bombadil binary: `REALIN_BOMBADIL`, then the project's `node_modules`, then `PATH` |
 | `--chrome PATH` | found | Chrome binary: `REALIN_CHROME`, then `PATH` |
+| `--browser` | `chrome` | `chrome` or `firefox` ([Firefox](#firefox)) |
+| `--firefox PATH` | found | Firefox binary, with `--browser firefox`: `REALIN_FIREFOX`, then `PATH` |
 | `--json` | off | Print the run's outcome as one JSON line at the end |
-| `-- ARGS` | none | Extra arguments for `bombadil browser test-external` |
+| `-- ARGS` | none | Extra arguments for `bombadil browser test-external` (`bombadil bidi test-external` with Firefox) |
+
+### Firefox
+
+With `--browser firefox`, realin starts Firefox with its own profile in the run folder (`profile/`, with Bombadil's preferences in `user.js`) and puts a WebDriver BiDi proxy in front of it instead of the CDP one. Bombadil talks to it through `bombadil bidi test-external`, which is on Bombadil's `bidi` branch and in no Bombadil release yet, so `--bombadil` (or `REALIN_BOMBADIL`) has to name a Bombadil built from that branch. The proxy carries out `input.performActions` with one mouse or one keyboard source as real input on the run's input route, and passes everything else (wheel input, several sources at once, moves relative to an element, and `--input cdp`) to Firefox over BiDi, noted as `forwarded` in `input.jsonl`. Firefox's own output goes to `firefox.log`.
+
+What differs from Chrome in these runs: Bombadil types text with `document.execCommand("insertText")` over BiDi, which is not input, so typing is not carried out as key presses; and in a 30-second run of `examples/specs/keys.ts` on X11, the page did not see the key release after 9 of 23 Tab presses (undelivered in `input.jsonl`), probably because Tab moved the focus out of the page. Each of those was followed by a click, and the page saw the click.
 
 ## realin proxy
 
@@ -98,6 +106,7 @@ Every command takes `--log` (`REALIN_LOG`), a log filter for realin's own messag
 | Variable | Used for |
 | --- | --- |
 | `REALIN_CHROME` | The Chrome binary |
+| `REALIN_FIREFOX` | The Firefox binary |
 | `REALIN_BOMBADIL` | The Bombadil binary |
 | `REALIN_RUNS_DIR` | The runs folder |
 | `REALIN_LOG` | The log filter |

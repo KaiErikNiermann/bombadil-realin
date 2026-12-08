@@ -15,7 +15,7 @@ use serde::Serialize;
 use tokio::process::Command;
 
 use crate::eis::EisPointer;
-use crate::harness::{self, Desktop, DesktopOptions, DisplayServer};
+use crate::harness::{self, Browser, Desktop, DesktopOptions, DisplayServer};
 use crate::health::describe_exit;
 use crate::proxy::InputMode;
 use crate::xinput::XTestPointer;
@@ -449,7 +449,7 @@ async fn start_route(input: InputMode, chrome: &Path, dir: &Path) -> anyhow::Res
         run_dir: dir,
         width: PROBE_SIZE.0,
         height: PROBE_SIZE.1,
-        chrome,
+        browser: &Browser::Chrome(chrome.to_owned()),
         serve: None,
         start_url: None,
         server: DisplayServer::for_input(input),

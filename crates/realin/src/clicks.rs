@@ -16,7 +16,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::harness::{Desktop, DesktopOptions, DisplayServer, check_run_dir_unused};
+use crate::harness::{Browser, Desktop, DesktopOptions, DisplayServer, check_run_dir_unused};
 use crate::translate::{ScreenPoint, Step};
 use crate::xinput::{Pointer, XTestPointer};
 
@@ -190,7 +190,7 @@ pub async fn measure(opts: &ClickOptions) -> Result<ClickReport> {
         run_dir: &opts.run_dir,
         width: 1024,
         height: 768,
-        chrome: &opts.chrome,
+        browser: &Browser::Chrome(opts.chrome.clone()),
         serve: Some(&pages),
         start_url: Some("clicks.html"),
         server: DisplayServer::Xvfb,

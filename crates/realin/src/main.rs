@@ -26,7 +26,7 @@ fn default_run_name(url: &str, input: InputMode, now: SystemTime) -> String {
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use realin::clicks::{self, ClickOptions};
-use realin::harness::{self, RunOptions};
+use realin::harness::{self, Browser, RunOptions};
 use realin::options::{SHORT_TIME_LIMIT, TimeLimit, parse_display, parse_viewport_side};
 use realin::proxy::{self, InputMode, ProxyConfig};
 use realin::{events, report};
@@ -52,7 +52,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run a Bombadil test on headed Chrome on a private display (Xvfb or a nested KWin), through the proxy.
+    /// Run a Bombadil test on headed Chrome or Firefox on a private display (Xvfb or a nested KWin), through the proxy.
     Run(RunArgs),
     /// Start only the proxy, in front of a Chrome you started, until interrupted.
     Proxy(ProxyArgs),
@@ -140,10 +140,18 @@ struct RunArgs {
     /// Chrome binary (default: `REALIN_CHROME`, then `PATH`).
     #[arg(long)]
     chrome: Option<PathBuf>,
+    /// The browser to test in. Firefox is driven over WebDriver BiDi and needs a Bombadil with
+    /// `bidi test-external`, which is on Bombadil's `bidi` branch and in no release yet.
+    #[arg(long, value_enum, default_value = "chrome")]
+    browser: BrowserKind,
+    /// Firefox binary, with `--browser firefox` (default: `REALIN_FIREFOX`, then `PATH`).
+    #[arg(long, env = "REALIN_FIREFOX")]
+    firefox: Option<PathBuf>,
     /// Print the run's outcome as one JSON line at the end.
     #[arg(long)]
     json: bool,
-    /// Extra arguments for `bombadil browser test-external`, after `--`.
+    /// Extra arguments for `bombadil browser test-external` (`bombadil bidi test-external` with
+    /// Firefox), after `--`.
     #[arg(last = true)]
     bombadil_args: Vec<String>,
 }
@@ -200,6 +208,12 @@ struct ViewArgs {
     /// Folder to write the page into (default: `view` in the run folder).
     #[arg(long)]
     out: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum BrowserKind {
+    Chrome,
+    Firefox,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -438,9 +452,15 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
             Some(path) => path,
             None => harness::find_bombadil()?,
         },
-        chrome: match args.chrome {
-            Some(path) => path,
-            None => harness::find_chrome()?,
+        browser: match args.browser {
+            BrowserKind::Chrome => Browser::Chrome(match args.chrome {
+                Some(path) => path,
+                None => harness::find_chrome()?,
+            }),
+            BrowserKind::Firefox => Browser::Firefox(match args.firefox {
+                Some(path) => path,
+                None => harness::find_firefox()?,
+            }),
         },
         bombadil_args: args.bombadil_args,
     };
