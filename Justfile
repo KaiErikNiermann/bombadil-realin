@@ -121,8 +121,8 @@ check-dupes:
 # Build the binary and the npm package
 build: build-rust build-ts
 
-# The pre-push gate: Rust and TypeScript checks, tests that need no browser, rules, copies
-check: check-rust check-ts test-ts check-semgrep check-view check-dupes
+# The pre-push gate: Rust and TypeScript checks, tests that need no browser, rules, copies, docs
+check: check-rust check-ts test-ts check-semgrep check-view check-dupes docs-check
 
 # --- Runs ---
 
