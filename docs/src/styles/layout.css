@@ -112,6 +112,34 @@
     tab-size: 2;
   }
 
+  /* A diagram drawn at build time from a mermaid block; it scales down to
+     fit, never up. */
+  .diagram {
+    display: grid;
+    place-items: center;
+    overflow-x: auto;
+    padding-block: var(--space-2);
+    border: var(--hairline);
+    border-radius: var(--radius-md);
+    background: var(--color-code-bg);
+  }
+
+  /* The variables beautiful-mermaid's dropped stylesheet defined (see
+     diagram() in highlight.ts), from the site's tokens. */
+  .diagram svg {
+    --_text: var(--color-ink);
+    --_text-sec: var(--color-ink-dim);
+    --_line: var(--color-ink-dim);
+    --_arrow: var(--color-ink-dim);
+    --_node-fill: var(--color-raised);
+    --_node-stroke: var(--color-edge);
+    --_inner-stroke: var(--color-edge);
+
+    max-inline-size: 100%;
+    block-size: auto;
+    font-family: var(--font-ui);
+  }
+
   /* A highlighted block with its copy button in the corner. */
   .code-block {
     position: relative;
