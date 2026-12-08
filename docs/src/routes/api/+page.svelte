@@ -33,7 +33,7 @@
       </p>
     </header>
     {#each module.entries as entry (entry.anchor)}
-      <div id={entry.anchor} class="flex flex-col gap-3">
+      <div id={entry.anchor} class="measure flex flex-col gap-3">
         <h3 class="flex flex-wrap items-baseline gap-3 font-ui">
           <a
             href="#{entry.anchor}"

@@ -19,10 +19,12 @@ Typing has the same gap: Bombadil's `TypeText` is `Input.insertText`, which reac
 
 bombadil-realin puts a proxy between Bombadil and Chrome. Bombadil runs as `bombadil browser test-external` against the proxy's address, and the proxy forwards every CDP message to Chrome unchanged except input:
 
-```text
-bombadil browser test-external --CDP--> realin proxy --CDP--> headed Chrome
-                                             |                     ^
-                                             +-- X11 or EIS input -+
+```mermaid
+flowchart TD
+  B["Bombadil<br/>browser test-external"] -->|CDP| P["realin proxy"]
+  P -->|"CDP, except input"| C["headed Chrome"]
+  P -->|"XTest or EIS"| D["X server or<br/>Wayland compositor"]
+  D -->|"real input events"| C
 ```
 
 For `Input.dispatchMouseEvent`, `Input.dispatchKeyEvent` and `Input.insertText`, the proxy moves the pointer, presses buttons and presses keys on the display Chrome runs on, through XTest on an X server or through EIS on a Wayland compositor (see [Input routes](/docs/guide/input-routes)). It then waits until a capture-phase listener it installs in the page has counted the resulting `mousemove`, `mousedown`, `mouseup`, `keydown` or `keyup`, and only then answers Bombadil. Wheel events stay on CDP.

@@ -13,6 +13,7 @@
 import type {ElementContent} from 'hast';
 import {fromHtml} from 'hast-util-from-html';
 import {Check, Copy, X} from 'lucide-static';
+import {renderMermaidSVG} from 'beautiful-mermaid';
 import {marked} from 'marked';
 import {createHighlighter} from 'shiki';
 import {
@@ -122,6 +123,38 @@ const glyph = (svg: string, state: string) =>
 
 const COPY_BUTTON = `<button type="button" class="code-copy" aria-label="Copy code" title="Copy code">${glyph(Copy, 'idle')}${glyph(Check, 'done')}${glyph(X, 'failed')}</button>`;
 
+/** The renderer's stylesheet; `.diagram svg` in layout.css replaces it. */
+const DIAGRAM_STYLE = /<style>[\s\S]*?<\/style>/;
+
+/**
+ * A ```mermaid block as an SVG figure, drawn at build time. The renderer's
+ * own stylesheet is dropped: it loads Inter from Google Fonts, and its braces
+ * would reach the page as `&#123;` (mdsvex escapes highlighter output for
+ * Svelte), which a `<style>` element does not decode. layout.css sets the
+ * variables it defined from the site's tokens instead, so the diagram follows
+ * light and dark. The build fails if the output no longer has that shape.
+ */
+function diagram(code: string): string {
+  const svg = renderMermaidSVG(code.trimEnd(), {
+    // Set inline on the <svg>; edge labels are filled with bg, so it is the
+    // figure's background, and they hide the lines behind them.
+    bg: 'var(--color-code-bg)',
+    fg: 'var(--color-ink)',
+    transparent: true,
+    // The figure has its own padding; tighter layers keep a top-down
+    // diagram short enough to show at full size in the text column.
+    padding: 16,
+    layerSpacing: 28,
+  });
+  const own = svg.replace(DIAGRAM_STYLE, '');
+  if (own === svg || /[{}]/.test(own)) {
+    throw new Error(
+      'beautiful-mermaid output changed: no <style> block, or braces outside it'
+    );
+  }
+  return `<figure class="diagram">${own}</figure>`;
+}
+
 /**
  * The highlighter for the whole build, loaded once. Loading is async, the
  * highlighting itself is not, which mdsvex's highlight option requires.
@@ -134,6 +167,7 @@ export const loadHighlighter = (() => {
       langs: [...LANGUAGES],
     });
     return (code, lang, {meta, copy = true} = {}) => {
+      if (lang?.toLowerCase() === 'mermaid') return diagram(code);
       const html = shiki.codeToHtml(code.trimEnd(), {
         lang: languageOf(lang),
         themes: THEMES,
