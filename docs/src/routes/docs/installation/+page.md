@@ -36,20 +36,27 @@ KWin's EIS interface, which the `wayland` route connects to, first appeared in K
 
 ### Installing the system packages
 
-Xvfb, KWin, dbus and libxkbcommon come from the distribution's package manager:
+Xvfb, KWin, dbus and libxkbcommon come from the distribution's package manager.
+
+On Arch Linux:
 
 ```bash
-# Arch Linux
 sudo pacman -S xorg-server-xvfb            # x11 and cdp routes
 sudo pacman -S kwin dbus libxkbcommon      # wayland route
+```
 
-# Debian and Ubuntu
-sudo apt install xvfb
-sudo apt install kwin-wayland dbus libxkbcommon0
+On Debian and Ubuntu:
 
-# Fedora
-sudo dnf install xorg-x11-server-Xvfb
-sudo dnf install kwin dbus-daemon libxkbcommon
+```bash
+sudo apt install xvfb                                # x11 and cdp routes
+sudo apt install kwin-wayland dbus libxkbcommon0     # wayland route
+```
+
+On Fedora:
+
+```bash
+sudo dnf install xorg-x11-server-Xvfb                # x11 and cdp routes
+sudo dnf install kwin dbus-daemon libxkbcommon       # wayland route
 ```
 
 Chrome comes from [google.com/chrome](https://www.google.com/chrome/), which offers `.deb` and `.rpm` packages, or from the distribution as Chromium (`pacman -S chromium`, `apt install chromium`). realin looks for `google-chrome-stable`, `google-chrome`, `chromium` and `chromium-browser` on `PATH`, in that order; set `REALIN_CHROME` to use another binary.
