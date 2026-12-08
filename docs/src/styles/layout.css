@@ -21,6 +21,12 @@
     max-inline-size: var(--measure);
   }
 
+  /* A block that is not prose but lines up with it: its right edge is the
+     text's, so a heading's trailing link sits above the end of the text. */
+  .measure {
+    max-inline-size: var(--measure);
+  }
+
   .prose h1 {
     font-size: var(--text-2xl);
     line-height: var(--text-2xl--line-height);
