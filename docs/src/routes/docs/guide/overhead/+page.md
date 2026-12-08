@@ -3,6 +3,21 @@ title: What real input costs
 description: Action times, throughput, start-up, CPU and delivery waits with real input, measured next to Bombadil's own CDP input and headless Bombadil.
 ---
 
+<script lang="ts">
+  import BarChart from '#lib/charts/BarChart.svelte';
+  import {
+    actionsPerMinuteGroups,
+    deliveryWaitGroups,
+    mainActionGroups,
+    realSeries,
+    routeSeries,
+    startupGroups,
+  } from '#lib/charts/overhead.ts';
+
+  const whole = (value: number) => value.toFixed(0);
+  const tenths = (value: number) => value.toFixed(1);
+</script>
+
 # What real input costs
 
 Real input is slower than Bombadil's own CDP input, because every injected event goes through the window system and the proxy waits until the page has seen it. This page measures by how much: with X11 input, Bombadil made 7% fewer actions per minute on a page of clicks, 14% fewer on typing and 20% fewer on drags than with CDP input; with Wayland input, 30% to 56% fewer.
@@ -29,6 +44,24 @@ Three workloads, each an example page with its spec, use only Bombadil's built-i
 The time of an action is the gap from its line in Bombadil's log to the next action's line, so it includes Bombadil's own work between actions (capturing the state, checking the properties). Actions per minute are counted over the time from the first action to the last. The delivery wait is how long the proxy waited for the page to see each injected event, from the run's `input.jsonl`. CPU time is user plus system time of the whole process tree (Xvfb or KWin, Chrome and its helpers, the proxy, Bombadil), from GNU time.
 
 ## Results
+
+<BarChart
+  title="Actions per minute"
+  caption="Bar: the median of 5 runs of 30 s; whisker: the fewest to the most. Longer is faster."
+  series={routeSeries}
+  groups={actionsPerMinuteGroups}
+  format={whole}
+  unit="/min"
+/>
+
+<BarChart
+  title="Time of the main action"
+  caption="Median ms from the action to the next one, median run of 5; whisker: the fastest to the slowest run. Shorter is faster."
+  series={routeSeries}
+  groups={mainActionGroups}
+  format={whole}
+  unit="ms"
+/>
 
 Clicks (`rows.html`):
 
@@ -59,6 +92,15 @@ Drags (`canvas.html`):
 
 How long the proxy waited for the page to see each injected event, in ms (median of each run's median and of each run's 90th percentile):
 
+<BarChart
+  title="Delivery wait per injected event"
+  caption="Median ms the proxy waited for the page to see an event, median run of 5; whisker: the fastest to the slowest run."
+  series={realSeries}
+  groups={deliveryWaitGroups}
+  format={tenths}
+  unit="ms"
+/>
+
 | Workload | `x11`, median | `x11`, p90 | `wayland`, median | `wayland`, p90 |
 | --- | --- | --- | --- | --- |
 | clicks | 0.7 (0.7-0.8) | 6.9 (6.9-12.6) | 6.6 (6.6-6.6) | 12.9 (12.9-12.9) |
@@ -77,6 +119,15 @@ No injected event went undelivered in these runs: 0 of 32,388 on `x11` and 0 of 
 ## Start-up
 
 The time from launch to Bombadil's first action, in 10 s runs on the same machine, 3 runs each, with run folders on an NVMe disk:
+
+<BarChart
+  title="Seconds to the first action"
+  caption="Median of 3 runs; whisker: the fastest to the slowest."
+  series={routeSeries}
+  groups={startupGroups}
+  format={tenths}
+  unit="s"
+/>
 
 | Route | Seconds to first action |
 | --- | --- |

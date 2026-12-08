@@ -19,14 +19,25 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
+import {
+  actionsPerMinute,
+  ascending,
+  isRoute,
+  parseSamples,
+  ROUTES,
+  quantile,
+  type ActionStats,
+  type DeliveryStats,
+  type Route,
+  type Sample,
+  type Timed,
+  spreadOf,
+} from "./summary.ts";
+
 const ROOT = path.resolve(import.meta.dirname, "..");
 const PAGES = path.join(ROOT, "examples/pages");
 const REALIN = path.join(ROOT, "packages/bombadil-realin/binaries/realin-linux-x64");
 const BOMBADIL = path.join(ROOT, "node_modules/.bin/bombadil");
-
-const ROUTES = ["cdp", "x11", "wayland", "headless"] as const;
-type Route = (typeof ROUTES)[number];
-const isRoute = (value: string): value is Route => (ROUTES as readonly string[]).includes(value);
 
 interface Workload {
   readonly page: string;
@@ -41,43 +52,6 @@ const WORKLOADS: ReadonlyMap<string, Workload> = new Map([
   ["canvas", { page: "canvas.html", spec: "examples/specs/canvas.ts", main: "Dragging" }],
 ]);
 
-interface ActionStats {
-  readonly actions: number;
-  /** Seconds from the first action to the start of the last, which actions/min is over. */
-  readonly activeS: number;
-  /** Milliseconds from each main action to the next action: median and 90th percentile. */
-  readonly mainMedianMs: number | null;
-  readonly mainP90Ms: number | null;
-  readonly mainCount: number;
-}
-
-interface DeliveryStats {
-  /** Real routes: how long the proxy waited for the page to see each event, median and p90. */
-  readonly waitMedianMs: number | null;
-  readonly waitP90Ms: number | null;
-  readonly events: number;
-  readonly undelivered: number;
-}
-
-interface Timed {
-  readonly exitCode: number;
-  readonly wallS: number;
-  /** Seconds from launch until Bombadil printed its first action: displays, Chrome, proxy. */
-  readonly firstActionS: number | null;
-  readonly cpuS: number;
-}
-
-/** One finished run, as stored in `results.jsonl`. */
-interface Sample extends ActionStats, DeliveryStats, Timed {
-  readonly workload: string;
-  readonly route: Route;
-  readonly sample: number;
-  readonly limitS: number;
-  /** The machine's 1-minute load average just before and just after the run (`/proc/loadavg`). */
-  readonly loadBefore: number | null;
-  readonly loadAfter: number | null;
-}
-
 interface Options {
   readonly samples: number;
   readonly limitS: number;
@@ -90,17 +64,6 @@ interface Options {
 
 const ACTION_LINE = /^(\d+):(\d{2}\.\d{3}) (\S+)/u;
 const FIRST_ACTION = /^\d+:\d{2}\.\d{3} /mu;
-
-function quantile(sorted: readonly number[], q: number): number | null {
-  if (sorted.length === 0) return null;
-  const at = (sorted.length - 1) * q;
-  const low = Math.floor(at);
-  const lower = sorted.at(low) ?? 0;
-  const upper = sorted.at(Math.min(low + 1, sorted.length - 1)) ?? lower;
-  return lower + (upper - lower) * (at - low);
-}
-
-const ascending = (values: readonly number[]): number[] => values.toSorted((a, b) => a - b);
 
 /** Bombadil's log: every action with the time it started, so a duration is the gap to the next. */
 function actionStats(log: string, main: string): ActionStats {
@@ -251,21 +214,15 @@ async function runOne(workloadName: string, route: Route, sample: number, option
 }
 
 async function readSamples(file: string): Promise<Sample[]> {
-  if (!existsSync(file)) return [];
-  const text = await readFile(file, "utf8");
-  return text
-    .split("\n")
-    .filter((line) => line !== "")
-    .map((line) => JSON.parse(line) as Sample);
+  return existsSync(file) ? parseSamples(await readFile(file, "utf8")) : [];
 }
 
 const fmt = (value: number | null, digits: number): string => (value === null ? "-" : value.toFixed(digits));
 
 /** `median (min-max)` over the samples. */
 function spread(values: readonly (number | null)[], digits = 0): string {
-  const known = ascending(values.filter((value): value is number => value !== null));
-  const median = quantile(known, 0.5);
-  return median === null ? "-" : `${fmt(median, digits)} (${fmt(known[0] ?? null, digits)}-${fmt(known.at(-1) ?? null, digits)})`;
+  const known = spreadOf(values);
+  return known === null ? "-" : `${fmt(known.median, digits)} (${fmt(known.min, digits)}-${fmt(known.max, digits)})`;
 }
 
 function summaryRow(route: Route, rows: readonly Sample[]): string {
@@ -275,7 +232,7 @@ function summaryRow(route: Route, rows: readonly Sample[]): string {
   const cells = [
     route,
     String(rows.length),
-    spread(rows.map((s) => (s.activeS > 0 ? (s.actions * 60) / s.activeS : null))),
+    spread(rows.map((s) => actionsPerMinute(s))),
     spread(rows.map((s) => s.mainMedianMs)),
     spread(rows.map((s) => s.mainP90Ms)),
     spread(rows.map((s) => s.firstActionS), 1),
