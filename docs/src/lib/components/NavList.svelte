@@ -17,7 +17,7 @@
       </h2>
       <ul class="flex flex-col">
         {#each section.pages as item (item.path)}
-          {@const href = routeHref(item.path)}
+          {const href = $derived(routeHref(item.path))}
           <li>
             <a
               {href}

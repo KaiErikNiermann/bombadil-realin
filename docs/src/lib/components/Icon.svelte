@@ -63,6 +63,6 @@
     <path d={BRANDS[name]} />
   </svg>
 {:else}
-  {@const Glyph = ICONS[name]}
+  {const Glyph = $derived(ICONS[name])}
   <Glyph {size} aria-hidden="true" strokeWidth={1.75} />
 {/if}

@@ -74,7 +74,7 @@
   );
 </script>
 
-<figure class="chart" class:wide-values={hasPm}>
+<figure class={['chart', hasPm && 'wide-values']}>
   <figcaption class="flex flex-col gap-1">
     <span class="text-sm font-semibold text-ink">{title}</span>
     <span class="text-xs text-ink-dim">
@@ -86,8 +86,7 @@
       {#each series as s (s.key)}
         <li class="flex items-center gap-1.5 text-xs text-ink-dim">
           <span
-            class="swatch"
-            class:hatch={s.hatch}
+            class={['swatch', s.hatch && 'hatch']}
             style:--bar-color={s.color}
             aria-hidden="true"
           ></span>{s.label}
@@ -101,22 +100,22 @@
       <div class="group" role="group" aria-label={g.label}>
         <span class="text-xs font-semibold text-ink">{g.label}</span>
         {#each series as s (s.key)}
-          {@const value = g.values[s.key]}
-          {@const given = g.ranges?.[s.key]}
+          {const value = $derived(g.values[s.key])}
+          {const given = $derived(g.ranges?.[s.key])}
           {#if value !== undefined}
-            {@const r = shape(value, given)}
-            {@const spread =
+            {const r = $derived(shape(value, given))}
+            {const spread = $derived(
               !given || r.kind === 'none'
                 ? ''
-                : `, range ${withUnit(given[0])} to ${withUnit(given[1])}`}
+                : `, range ${withUnit(given[0])} to ${withUnit(given[1])}`
+            )}
             <div
               class="bar-row"
               title="{g.label}, {s.label}: {withUnit(value)}{spread}"
             >
               <span class="sr-only">{s.label}{spread}</span>
               <span
-                class="bar"
-                class:hatch={s.hatch}
+                class={['bar', s.hatch && 'hatch']}
                 style:--bar-color={s.color}
                 style:--bar-share={share(value)}
               ></span>
